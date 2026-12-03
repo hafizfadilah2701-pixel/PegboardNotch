@@ -32,6 +32,7 @@ namespace PegboardNotch
         public List<string> Files { get; set; }
         public string ShutdownAt { get; set; }
         public bool AutoHideLine { get; set; }
+        public bool Pinned { get; set; }
         public string SsWatchDir { get; set; }
         public List<string> SsPresets { get; set; }
         public int SsAutoSec { get; set; }
@@ -347,6 +348,7 @@ namespace PegboardNotch
                 state = Core.Load(statePath);
             }
             try { idCulture = new CultureInfo("id-ID"); } catch { idCulture = CultureInfo.InvariantCulture; }
+            pinned = state.Pinned;
 
             DateTime sd;
             if (DateTime.TryParse(state.ShutdownAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out sd) && sd > DateTime.Now)
@@ -451,7 +453,7 @@ namespace PegboardNotch
         void BuildUi()
         {
             btnSettings = Btn(this, "⚙ Atur", 258, 10, 62, 26, "head");
-            btnPin = Btn(this, "Pin", 324, 10, 46, 26, "head");
+            btnPin = Btn(this, "Pin", 324, 10, 46, 26, pinned ? "head-on" : "head");
             btnCollapse = Btn(this, "▲", 374, 10, 34, 26, "head");
             chrome.AddRange(new Control[] { btnSettings, btnPin, btnCollapse });
 
@@ -459,7 +461,7 @@ namespace PegboardNotch
             settingsMenu.Opened += (s, e) => modal++;
             settingsMenu.Closed += (s, e) => { if (modal > 0) modal--; };
             btnSettings.Click += (s, e) => ShowSettingsMenu();
-            btnPin.Click += (s, e) => { pinned = !pinned; btnPin.Tag = pinned ? "head-on" : "head"; Style(btnPin); };
+            btnPin.Click += (s, e) => { pinned = !pinned; state.Pinned = pinned; idleTicks = 0; btnPin.Tag = pinned ? "head-on" : "head"; Style(btnPin); SaveNow(); };
             btnCollapse.Click += (s, e) => Collapse();
 
             string[] names = { "Matikan", "Tugas", "Catatan", "Titip File" };
@@ -1185,7 +1187,7 @@ namespace PegboardNotch
             if (!Visible) return;
             if (!expanded)
             {
-                if (state.AutoHideLine && !slimLine && modal == 0)
+                if (state.AutoHideLine && !pinned && !slimLine && modal == 0)
                 {
                     var pt = PointToClient(Cursor.Position);
                     if (new Rectangle(-6, -2, Width + 12, Height + 8).Contains(pt)) idleTicks = 0;
@@ -1870,14 +1872,14 @@ namespace PegboardNotch
             string tmp = Path.Combine(Path.GetTempPath(), "pn_test_" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
-                var st = new NotchState { Theme = "retro", Pet = "bot", Notes = "halo\r\n\"kutip\" & <tag>", AutoHideLine = false };
+                var st = new NotchState { Theme = "retro", Pet = "bot", Notes = "halo\r\n\"kutip\" & <tag>", AutoHideLine = false, Pinned = true };
                 st.Tasks.Add(new TaskItem { Text = "A", Done = true });
                 st.Tasks.Add(new TaskItem { Text = "B" });
                 st.Files.Add(@"C:\x\a.txt");
                 Core.Save(st, tmp);
                 Core.Save(st, tmp); // second save exercises the replace path
                 var ld = Core.Load(tmp);
-                check(ld.Theme == "retro" && ld.Pet == "bot" && ld.AutoHideLine == false && ld.Notes == st.Notes && ld.Tasks.Count == 2 && ld.Tasks[0].Done && ld.Files[0] == @"C:\x\a.txt", "simpan/muat JSON");
+                check(ld.Theme == "retro" && ld.Pet == "bot" && ld.AutoHideLine == false && ld.Pinned && ld.Notes == st.Notes && ld.Tasks.Count == 2 && ld.Tasks[0].Done && ld.Files[0] == @"C:\x\a.txt", "simpan/muat JSON");
                 check(Core.ClearDone(ld) == 1 && ld.Tasks.Count == 1 && ld.Tasks[0].Text == "B", "hapus tugas selesai");
                 check(Core.AddFile(ld, @"C:\x\b.txt") && !Core.AddFile(ld, @"c:\X\B.TXT") && ld.Files.Count == 2, "file tidak dobel");
                 File.WriteAllText(tmp, "{rusak");
