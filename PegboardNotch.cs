@@ -278,6 +278,7 @@ namespace PegboardNotch
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string path, uint attr, ref SHFILEINFO psfi, uint cb, uint flags);
         [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
@@ -1248,6 +1249,29 @@ namespace PegboardNotch
             }
         }
 
+        internal static bool IsShellOverlay(string cls, IntPtr hwnd)
+        {
+            if (cls == "MultitaskingViewFrame" || cls == "XamlExplorerHostIslandWindow" || cls == "ForegroundStaging")
+                return true;
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                int pid;
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid <= 0) return false;
+                using (var p = Process.GetProcessById(pid))
+                {
+                    string n = p.ProcessName;
+                    return string.Equals(n, "explorer", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "ShellExperienceHost", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "SearchHost", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(n, "SearchApp", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { return false; }
+        }
+
         void CheckFullscreen()
         {
             if (userHidden || shotArgs != null) return;
@@ -1264,7 +1288,8 @@ namespace PegboardNotch
                     int style = GetWindowLong(fg, -16); // GWL_STYLE; normal maximized apps keep WS_CAPTION (0xC00000)
                     var scr = Screen.FromHandle(fg);
                     var b = scr.Bounds;
-                    full = (style & 0x00C00000) == 0 && scr.Primary && r.L <= b.Left && r.T <= b.Top && r.R >= b.Right && r.B >= b.Bottom;
+                    bool borderlessFull = (style & 0x00C00000) == 0 && scr.Primary && r.L <= b.Left && r.T <= b.Top && r.R >= b.Right && r.B >= b.Bottom;
+                    full = borderlessFull && !IsShellOverlay(cls, fg);
                 }
             }
             if (full && Visible) { hiddenByFull = true; Hide(); }
@@ -1945,6 +1970,7 @@ namespace PegboardNotch
                 check(Core.IsImageFile("a.PNG") && !Core.IsImageFile("a.txt"), "cek ekstensi gambar");
                 check(Core.SanitizeFileName("test:file*?") == "testfile", "sanitasi nama file");
                 check(!string.IsNullOrEmpty(Core.DefaultSsWatchDir()), "default folder SS");
+                check(NotchForm.IsShellOverlay("MultitaskingViewFrame", IntPtr.Zero) && !NotchForm.IsShellOverlay("Chrome_WidgetWin_1", IntPtr.Zero), "deteksi overlay shell");
                 using (var iw = NotchForm.LoadShellIcon("doc.docx", false))
                 using (var ip = NotchForm.LoadShellIcon("file.pdf", false))
                 using (var id = NotchForm.LoadShellIcon("folder", true))
