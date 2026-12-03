@@ -428,7 +428,7 @@ namespace PegboardNotch
 
         string hudKind = "", hudLabel = "";
         int hudPct = -1;
-        bool hudRestoreSlim;
+        bool hudRestoreSlim, volDragging;
         DateTime hudUntil = DateTime.MinValue;
         System.Windows.Forms.Timer hudTimer, btTimer;
         IAudioEndpointVolume audioVol;
@@ -1286,7 +1286,37 @@ namespace PegboardNotch
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (!expanded && e.Button == MouseButtons.Left) Expand(tab);
+            if (!expanded && e.Button == MouseButtons.Left)
+            {
+                if (hudKind == "vol" && e.X >= Width - 94)
+                {
+                    volDragging = true;
+                    SetVolumePct(VolPctFromX(e.X));
+                    return;
+                }
+                Expand(tab);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (volDragging && !expanded) SetVolumePct(VolPctFromX(e.X));
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            volDragging = false;
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (expanded || slimLine) return;
+            if (lastAudioPct < 0) InitAudioWatcher();
+            int cur = lastAudioPct >= 0 ? lastAudioPct : 50;
+            SetVolumePct(cur + (e.Delta > 0 ? 4 : -4));
         }
 
         protected override void OnDeactivate(EventArgs e)
@@ -2229,12 +2259,36 @@ namespace PegboardNotch
 
         void OnHudTick(object sender, EventArgs e)
         {
-            if (hudKind == "" || DateTime.Now < hudUntil) return;
+            if (volDragging || hudKind == "" || DateTime.Now < hudUntil) return;
             hudTimer.Stop();
             hudKind = "";
             if (expanded) return;
             if (hudRestoreSlim && state.AutoHideLine && !pinned) SetSlimLine();
             else Collapse();
+        }
+
+        int VolPctFromX(int x)
+        {
+            return Math.Max(0, Math.Min(100, (int)Math.Round((x - (Width - 88)) * 100.0 / 76.0)));
+        }
+
+        void SetVolumePct(int pct)
+        {
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            try
+            {
+                if (audioVol == null) InitAudioWatcher();
+                if (audioVol != null)
+                {
+                    Guid g = Guid.Empty;
+                    audioVol.SetMasterVolumeLevelScalar(pct / 100f, ref g);
+                }
+            }
+            catch { }
+            lastAudioPct = pct;
+            lastAudioMute = false;
+            TriggerHud("vol", "Volume " + pct + "%", pct, 2000);
         }
 
         void OnAudioChanged(int pct, bool muted)
