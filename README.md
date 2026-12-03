@@ -3,6 +3,7 @@
 Floating notch ringan untuk Windows (native WinForms, ~26–41 MB RAM, 0% CPU saat idle).
 
 ## Fitur
+- **Bento Control Center & Volume per Aplikasi**: kartu status Wi-Fi & Bluetooth + baterai, tombol cepat **Kunci / Sleep / Timer**, kontrol media universal (`⏮ ⏯ ⏭`), slider penuh **Brightness & Volume** (klik ikon untuk Mute), serta **Per-App Volume Mixer** untuk mengatur volume tiap aplikasi secara terpisah.
 - **Matikan Otomatis**: preset cepat (15m / 30m / 1j / 2j), input durasi menit atau jam tertentu, hitung mundur besar, dan tombol **Matikan Sekarang** dengan konfirmasi.
 - **Tugas**: checklist cepat (klik untuk mencentang dengan efek coret).
 - **Catatan**: catatan cepat yang tersimpan otomatis saat mengetik.
@@ -12,7 +13,7 @@ Floating notch ringan untuk Windows (native WinForms, ~26–41 MB RAM, 0% CPU sa
 - **Network Speed Monitor**: menampilkan kecepatan download/upload real-time (`↓ / ↑`) di pinggir notch (bisa dimatikan lewat **⚙ Atur**).
 - **Mode Screenshot**: otomatis muncul saat kamu ambil screenshot (`Win+Shift+S` / `PrtSc`), bisa ganti nama, pilih folder preset, `Enter` untuk simpan, `Ctrl+C` untuk salin gambar, `Esc` untuk buang.
 - **Tema & Maskot**: 6 tema pegboard (*Industrial, Retro, Pink Sakura, Ungu Lavender, Peach Pastel, Hijau Matcha*) dan 3 maskot pixel-art (*Kaliko, Kucing Hitam, Robot*) lewat menu **⚙ Atur**.
-- **Standby Garis Tipis & Pin**: otomatis mengecil jadi garis tipis saat idle; aktifkan **Pin** jika ingin notch tetap tampil (tidak menutup ke garis tipis).
+- **Standby Garis Tipis, Pin & Floating Island**: otomatis mengecil jadi garis tipis saat idle, aktifkan **Pin** agar notch tetap tampil, dan pilih bentuk **Notch Klasik** atau **Floating Island** lewat menu **⚙ Atur**.
 
 ## Cara Pakai (Langsung Jalan)
 1. Download / clone folder ini.
