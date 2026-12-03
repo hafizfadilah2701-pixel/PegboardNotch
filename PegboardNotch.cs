@@ -252,7 +252,18 @@ namespace PegboardNotch
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr hIcon);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string path, uint attr, ref SHFILEINFO psfi, uint cb, uint flags);
         [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SHFILEINFO
+        {
+            public IntPtr hIcon;
+            public int iIcon;
+            public uint dwAttributes;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
+        }
 
         const int LineW = 116, LineH = 6, CompactW = 300, CompactH = 34, ExpandedW = 420, ExpandedH = 390;
 
@@ -306,7 +317,10 @@ namespace PegboardNotch
         ListBox lstFiles;
         Label lblFileHint;
         ToolTip fileTip;
-        int lastFileTipIdx = -1;
+        int lastFileTipIdx = -1, fileDragIdx = -1;
+        Point fileDragStart;
+        bool draggingOutFile;
+        readonly Dictionary<string, Bitmap> iconCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
 
         FileSystemWatcher ssWatcher;
         readonly Queue<string> ssQueue = new Queue<string>();
@@ -392,7 +406,8 @@ namespace PegboardNotch
             s.Tasks.Add(new TaskItem { Text = "Beli kopi susu" });
             s.Tasks.Add(new TaskItem { Text = "Rapikan folder Downloads" });
             s.Notes = "Ide project:\r\nbuat timer matiin laptop yang simpel.";
-            s.Files.Add(@"C:\Users\hafiz\Downloads\field-notes-2026-11-29.md");
+            s.Files.Add(@"C:\Users\hafiz\Documents\tubes_ae_SAWIT_rapi.docx");
+            s.Files.Add(@"C:\Users\hafiz\Documents\Modul_4_DNS.pdf");
             s.Files.Add(@"C:\PROJECT\pegboard-desk\foto");
             return s;
         }
@@ -613,22 +628,40 @@ namespace PegboardNotch
             var dl = Lbl(drop, "Tarik file / folder ke sini buat dititip", 3, 3, 374, 38, fUi, "muted");
             dl.TextAlign = ContentAlignment.MiddleCenter;
 
-            lstFiles = new ListBox { Bounds = new Rectangle(8, 58, 380, 176), IntegralHeight = false, Font = fUiReg, BorderStyle = BorderStyle.FixedSingle, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 24 };
+            lstFiles = new ListBox { Bounds = new Rectangle(8, 58, 380, 176), IntegralHeight = false, Font = fUiReg, BorderStyle = BorderStyle.FixedSingle, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 26 };
             lstFiles.DrawItem += (s, e) =>
             {
                 if (e.Index < 0 || e.Index >= lstFiles.Items.Count) return;
                 bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
                 using (var bg = new SolidBrush(sel ? pal.Btn : pal.Inset)) e.Graphics.FillRectangle(bg, e.Bounds);
                 if (sel) { using (var bar = new SolidBrush(pal.Accent)) e.Graphics.FillRectangle(bar, e.Bounds.X, e.Bounds.Y + 2, 3, e.Bounds.Height - 4); }
-                TextRenderer.DrawText(e.Graphics, lstFiles.Items[e.Index].ToString(), fUiReg, new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 10, e.Bounds.Height), pal.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                if (e.Index < state.Files.Count)
+                {
+                    var ico = GetFileIcon(state.Files[e.Index]);
+                    if (ico != null) e.Graphics.DrawImage(ico, e.Bounds.X + 8, e.Bounds.Y + (e.Bounds.Height - 16) / 2, 16, 16);
+                }
+                TextRenderer.DrawText(e.Graphics, lstFiles.Items[e.Index].ToString(), fUiReg, new Rectangle(e.Bounds.X + 28, e.Bounds.Y, e.Bounds.Width - 32, e.Bounds.Height), pal.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             };
             fileTip = new ToolTip { InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 8000 };
+            lstFiles.MouseDown += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left) { fileDragStart = e.Location; fileDragIdx = lstFiles.IndexFromPoint(e.Location); }
+            };
+            lstFiles.MouseUp += (s, e) => { fileDragIdx = -1; };
             lstFiles.MouseMove += (s, e) =>
             {
                 int idx = lstFiles.IndexFromPoint(e.Location);
-                if (idx == lastFileTipIdx) return;
-                lastFileTipIdx = idx;
-                fileTip.SetToolTip(lstFiles, (idx >= 0 && idx < state.Files.Count) ? state.Files[idx] : "");
+                if (idx != lastFileTipIdx)
+                {
+                    lastFileTipIdx = idx;
+                    fileTip.SetToolTip(lstFiles, (idx >= 0 && idx < state.Files.Count) ? state.Files[idx] : "");
+                }
+                if ((e.Button & MouseButtons.Left) != 0 && fileDragIdx >= 0 && fileDragIdx < state.Files.Count)
+                {
+                    var ds = SystemInformation.DragSize;
+                    if (Math.Abs(e.X - fileDragStart.X) >= ds.Width || Math.Abs(e.Y - fileDragStart.Y) >= ds.Height)
+                        StartFileDrag(fileDragIdx);
+                }
             };
             lstFiles.MouseLeave += (s, e) => { lastFileTipIdx = -1; fileTip.SetToolTip(lstFiles, ""); };
             lstFiles.DoubleClick += (s, e) => OpenSelectedFile();
@@ -1391,9 +1424,55 @@ namespace PegboardNotch
                 if (!(c is TextBox)) WireDragDrop(c);
         }
 
+        public static Bitmap LoadShellIcon(string path, bool isDir)
+        {
+            var shfi = new SHFILEINFO();
+            bool exact = !isDir && (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) && File.Exists(path);
+            uint flags = exact ? 0x101u : 0x111u; // SHGFI_ICON | SHGFI_SMALLICON | (SHGFI_USEFILEATTRIBUTES)
+            uint attr = isDir ? 0x10u : 0x80u;
+            IntPtr res = SHGetFileInfo(path, attr, ref shfi, (uint)Marshal.SizeOf(typeof(SHFILEINFO)), flags);
+            if (res == IntPtr.Zero || shfi.hIcon == IntPtr.Zero) return null;
+            try { using (var ic = Icon.FromHandle(shfi.hIcon)) return ic.ToBitmap(); }
+            finally { DestroyIcon(shfi.hIcon); }
+        }
+
+        Bitmap GetFileIcon(string path)
+        {
+            bool isDir = Directory.Exists(path);
+            string ext = isDir ? "<dir>" : Path.GetExtension(path).ToLowerInvariant();
+            string key = (ext == ".exe" || ext == ".lnk" || ext == ".ico") && File.Exists(path) ? path : (isDir ? "<dir>" : (ext.Length > 0 ? ext : "<file>"));
+            Bitmap bmp;
+            if (!iconCache.TryGetValue(key, out bmp))
+            {
+                bmp = LoadShellIcon(key == "<dir>" ? "folder" : (key == "<file>" ? "file" : path), isDir);
+                iconCache[key] = bmp;
+            }
+            return bmp;
+        }
+
+        void StartFileDrag(int idx)
+        {
+            string path = state.Files[idx];
+            fileDragIdx = -1;
+            if (!File.Exists(path) && !Directory.Exists(path)) { lblFileHint.Text = "File sudah dipindah atau dihapus."; return; }
+            modal++;
+            draggingOutFile = true;
+            DragDropEffects res = DragDropEffects.None;
+            try { res = lstFiles.DoDragDrop(new DataObject(DataFormats.FileDrop, new[] { path }), DragDropEffects.Copy | DragDropEffects.Move); }
+            catch (Exception ex) { lblFileHint.Text = "Gagal seret: " + ex.Message; }
+            finally { draggingOutFile = false; if (modal > 0) modal--; }
+            if (res == DragDropEffects.Move && !File.Exists(path) && !Directory.Exists(path))
+            {
+                state.Files.Remove(path);
+                SaveNow();
+                RefreshFiles();
+                lblFileHint.Text = "File dipindahkan dari rak.";
+            }
+        }
+
         void OnDragEnterFiles(object sender, DragEventArgs e)
         {
-            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) { e.Effect = DragDropEffects.None; return; }
+            if (draggingOutFile || !e.Data.GetDataPresent(DataFormats.FileDrop)) { e.Effect = DragDropEffects.None; return; }
             e.Effect = DragDropEffects.Copy;
             if (!expanded) { expanded = true; slimLine = false; Size = new Size(ExpandedW, ExpandedH); ApplyShape(); foreach (var c in chrome) c.Visible = true; }
             if (tab != 3 || !pages[3].Visible) SelectTab(3);
@@ -1696,6 +1775,8 @@ namespace PegboardNotch
         {
             saveDebounce.Stop();
             SaveNow();
+            foreach (var b in iconCache.Values) if (b != null) b.Dispose();
+            iconCache.Clear();
             if (ssWatcher != null) { ssWatcher.Dispose(); ssWatcher = null; }
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             Application.Exit();
@@ -1705,6 +1786,8 @@ namespace PegboardNotch
         {
             saveDebounce.Stop();
             SaveNow();
+            foreach (var b in iconCache.Values) if (b != null) b.Dispose();
+            iconCache.Clear();
             if (ssWatcher != null) { ssWatcher.Dispose(); ssWatcher = null; }
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             base.OnFormClosing(e);
@@ -1812,6 +1895,10 @@ namespace PegboardNotch
 
                 check(Core.IsImageFile("a.PNG") && !Core.IsImageFile("a.txt"), "cek ekstensi gambar");
                 check(Core.SanitizeFileName("test:file*?") == "testfile", "sanitasi nama file");
+                using (var iw = NotchForm.LoadShellIcon("doc.docx", false))
+                using (var ip = NotchForm.LoadShellIcon("file.pdf", false))
+                using (var id = NotchForm.LoadShellIcon("folder", true))
+                    check(iw != null && iw.Width == 16 && ip != null && ip.Width == 16 && id != null && id.Width == 16, "ikon shell file & folder");
                 string ssDir = Path.Combine(Path.GetTempPath(), "pn_ss_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(ssDir);
                 try
