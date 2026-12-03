@@ -98,13 +98,38 @@ namespace PegboardNotch
             if (s.SsAutoSec < 3 || s.SsAutoSec > 120) s.SsAutoSec = 15;
         }
 
+        [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid rfid, uint flags, IntPtr token, out IntPtr pPath);
+
         public static string DefaultSsWatchDir()
         {
+            string kf = "";
+            try
+            {
+                Guid g = new Guid("B7BEDE81-DF94-4682-A7D8-57A52620B86F"); // Windows Screenshots Known Folder
+                IntPtr p;
+                if (SHGetKnownFolderPath(ref g, 0, IntPtr.Zero, out p) == 0 && p != IntPtr.Zero)
+                {
+                    kf = Marshal.PtrToStringUni(p) ?? "";
+                    Marshal.FreeCoTaskMem(p);
+                    if (!string.IsNullOrEmpty(kf) && Directory.Exists(kf)) return kf;
+                }
+            }
+            catch { }
+
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string od = Path.Combine(home, "OneDrive - Telkom University", "Pictures", "Screenshots");
-            if (Directory.Exists(od)) return od;
+            try
+            {
+                foreach (string d in Directory.GetDirectories(home, "OneDrive*"))
+                {
+                    string cand = Path.Combine(d, "Pictures", "Screenshots");
+                    if (Directory.Exists(cand)) return cand;
+                }
+            }
+            catch { }
+
             string pic = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots");
-            return pic;
+            if (Directory.Exists(pic)) return pic;
+            return !string.IsNullOrEmpty(kf) ? kf : pic;
         }
 
         public static bool IsImageFile(string path)
@@ -369,7 +394,12 @@ namespace PegboardNotch
             saveDebounce = new System.Windows.Forms.Timer { Interval = 800 };
             saveDebounce.Tick += (s, e) => { saveDebounce.Stop(); SaveNow(); };
 
-            if (string.IsNullOrEmpty(state.SsWatchDir)) state.SsWatchDir = Core.DefaultSsWatchDir();
+            if (string.IsNullOrEmpty(state.SsWatchDir) || !Directory.Exists(state.SsWatchDir))
+            {
+                string def = Core.DefaultSsWatchDir();
+                if (!string.IsNullOrEmpty(def) && (string.IsNullOrEmpty(state.SsWatchDir) || Directory.Exists(def)))
+                    state.SsWatchDir = def;
+            }
 
             pal = Pal.For(state.Theme);
             RebuildPegBrush();
@@ -1530,6 +1560,7 @@ namespace PegboardNotch
                     ssSeen.Add(f);
                     EnqueueSs(f);
                 }
+                if (ssWatcher == null) StartSsWatcher();
             }
             catch { }
         }
@@ -1897,6 +1928,7 @@ namespace PegboardNotch
 
                 check(Core.IsImageFile("a.PNG") && !Core.IsImageFile("a.txt"), "cek ekstensi gambar");
                 check(Core.SanitizeFileName("test:file*?") == "testfile", "sanitasi nama file");
+                check(!string.IsNullOrEmpty(Core.DefaultSsWatchDir()), "default folder SS");
                 using (var iw = NotchForm.LoadShellIcon("doc.docx", false))
                 using (var ip = NotchForm.LoadShellIcon("file.pdf", false))
                 using (var id = NotchForm.LoadShellIcon("folder", true))
