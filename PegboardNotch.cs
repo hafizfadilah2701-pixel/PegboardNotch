@@ -9,6 +9,8 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Management;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -33,6 +35,8 @@ namespace PegboardNotch
         public string ShutdownAt { get; set; }
         public bool AutoHideLine { get; set; }
         public bool Pinned { get; set; }
+        public bool ShowNetSpeed { get; set; }
+        public List<string> ClipHistory { get; set; }
         public string SsWatchDir { get; set; }
         public List<string> SsPresets { get; set; }
         public int SsAutoSec { get; set; }
@@ -46,6 +50,8 @@ namespace PegboardNotch
             Files = new List<string>();
             ShutdownAt = "";
             AutoHideLine = true;
+            ShowNetSpeed = true;
+            ClipHistory = new List<string>();
             SsWatchDir = "";
             SsPresets = new List<string>();
             SsAutoSec = 15;
@@ -92,6 +98,9 @@ namespace PegboardNotch
             s.Tasks.RemoveAll(x => x == null || string.IsNullOrEmpty(x.Text));
             if (s.Files == null) s.Files = new List<string>();
             s.Files.RemoveAll(string.IsNullOrEmpty);
+            if (s.ClipHistory == null) s.ClipHistory = new List<string>();
+            s.ClipHistory.RemoveAll(x => string.IsNullOrEmpty(x) || x.Trim().Length == 0);
+            if (s.ClipHistory.Count > 15) s.ClipHistory.RemoveRange(15, s.ClipHistory.Count - 15);
             if (s.SsWatchDir == null) s.SsWatchDir = "";
             if (s.SsPresets == null) s.SsPresets = new List<string>();
             s.SsPresets.RemoveAll(string.IsNullOrEmpty);
@@ -192,6 +201,27 @@ namespace PegboardNotch
             return true;
         }
 
+        public static bool AddClip(NotchState s, string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            string clean = text.Trim();
+            if (clean.Length == 0) return false;
+            if (text.Length > 4000) text = text.Substring(0, 4000);
+            if (s.ClipHistory.Count > 0 && s.ClipHistory[0] == text) return false;
+            s.ClipHistory.RemoveAll(x => x == text);
+            s.ClipHistory.Insert(0, text);
+            if (s.ClipHistory.Count > 15) s.ClipHistory.RemoveRange(15, s.ClipHistory.Count - 15);
+            return true;
+        }
+
+        public static string FormatSpeed(long bytesPerSec)
+        {
+            if (bytesPerSec <= 0) return "0K";
+            if (bytesPerSec < 1024) return "1K";
+            if (bytesPerSec < 1048576) return (bytesPerSec / 1024) + "K";
+            return (bytesPerSec / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + "M";
+        }
+
         static int RunShutdown(string args)
         {
             var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), args);
@@ -271,6 +301,39 @@ namespace PegboardNotch
         }
     }
 
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
+
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator
+    {
+        int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+    }
+
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice
+    {
+        int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    }
+
+    [Guid("657804FA-D6AD-4496-8A60-352752AF4F89"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolumeCallback
+    {
+        [PreserveSig] int OnNotify(IntPtr pNotify);
+    }
+
+    [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume
+    {
+        int RegisterControlChangeNotify(IAudioEndpointVolumeCallback pNotify);
+        int UnregisterControlChangeNotify(IAudioEndpointVolumeCallback pNotify);
+        int GetChannelCount(out uint pnChannelCount);
+        int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+        int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+        int GetMasterVolumeLevel(out float pfLevelDB);
+        int GetMasterVolumeLevelScalar(out float pfLevel);
+    }
+
     public class NotchForm : Form
     {
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -280,8 +343,17 @@ namespace PegboardNotch
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr hIcon);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool AddClipboardFormatListener(IntPtr hwnd);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string path, uint attr, ref SHFILEINFO psfi, uint cb, uint flags);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr SetupDiGetClassDevs(IntPtr classGuid, string enumerator, IntPtr hwndParent, uint flags);
+        [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiEnumDeviceInfo(IntPtr devInfoSet, uint memberIndex, ref SP_DEVINFO_DATA devInfoData);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetupDiGetDeviceRegistryProperty(IntPtr devInfoSet, ref SP_DEVINFO_DATA devInfoData, uint prop, out uint regDataType, byte[] propBuffer, uint propBufferSize, out uint requiredSize);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetupDiGetDevicePropertyW(IntPtr devInfoSet, ref SP_DEVINFO_DATA devInfoData, ref DEVPROPKEY propKey, out uint propType, byte[] propBuffer, uint propBufferSize, out uint requiredSize, uint flags);
+        [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiDestroyDeviceInfoList(IntPtr devInfoSet);
         [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+        [StructLayout(LayoutKind.Sequential)] struct SP_DEVINFO_DATA { public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
+        [StructLayout(LayoutKind.Sequential)] struct DEVPROPKEY { public Guid fmtid; public uint pid; }
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct SHFILEINFO
         {
@@ -292,7 +364,7 @@ namespace PegboardNotch
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
         }
 
-        const int LineW = 116, LineH = 6, CompactH = 34, MaxCompactW = 340, ExpandedW = 420, ExpandedH = 390;
+        const int LineW = 116, LineH = 6, CompactH = 34, MaxCompactW = 340, MaxCompactNetW = 412, ExpandedW = 420, ExpandedH = 390, SsTab = 5;
 
         readonly string statePath;
         readonly bool noSave;
@@ -343,11 +415,29 @@ namespace PegboardNotch
 
         ListBox lstFiles;
         Label lblFileHint;
-        ToolTip fileTip;
-        int lastFileTipIdx = -1, fileDragIdx = -1;
+        ToolTip fileTip, clipTip;
+        int lastFileTipIdx = -1, fileDragIdx = -1, lastClipTipIdx = -1;
         Point fileDragStart;
-        bool draggingOutFile;
+        bool draggingOutFile, ignoringClip, clipListenerAdded;
         readonly Dictionary<string, Bitmap> iconCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+
+        ListBox lstClips;
+        Label lblClipHint;
+
+        long prevNetRx = -1, prevNetTx = -1, netDown, netUp;
+
+        string hudKind = "", hudLabel = "";
+        int hudPct = -1;
+        bool hudRestoreSlim;
+        DateTime hudUntil = DateTime.MinValue;
+        System.Windows.Forms.Timer hudTimer, btTimer;
+        IAudioEndpointVolume audioVol;
+        AudioVolCallback audioCb;
+        int lastAudioPct = -1;
+        bool lastAudioMute;
+        ManagementEventWatcher briWatcher;
+        readonly HashSet<string> btConnected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string btPendingFollowup;
 
         FileSystemWatcher ssWatcher;
         readonly Queue<string> ssQueue = new Queue<string>();
@@ -408,6 +498,7 @@ namespace PegboardNotch
             ApplyTheme(this);
             RefreshTasks();
             RefreshFiles();
+            RefreshClips();
             RefreshSsPresets();
             txtNote.Text = state.Notes;
             UpdateNotePlaceholder();
@@ -416,6 +507,12 @@ namespace PegboardNotch
 
             animTimer = new System.Windows.Forms.Timer { Interval = 16 };
             animTimer.Tick += OnAnimTick;
+
+            hudTimer = new System.Windows.Forms.Timer { Interval = 200 };
+            hudTimer.Tick += OnHudTick;
+
+            btTimer = new System.Windows.Forms.Timer { Interval = 1100 };
+            btTimer.Tick += OnBtTimerTick;
 
             Size = new Size(CalcCompactWidth(), CompactH);
             ApplyShape();
@@ -428,6 +525,7 @@ namespace PegboardNotch
             {
                 BuildTray();
                 StartSsWatcher();
+                StartSystemWatchers();
             }
         }
 
@@ -442,6 +540,9 @@ namespace PegboardNotch
             s.Files.Add(@"C:\Users\hafiz\Documents\tubes_ae_SAWIT_rapi.docx");
             s.Files.Add(@"C:\Users\hafiz\Documents\Modul_4_DNS.pdf");
             s.Files.Add(@"C:\PROJECT\pegboard-desk\foto");
+            s.ClipHistory.Add("https://github.com/hafizfadilah2701-pixel/PegboardNotch");
+            s.ClipHistory.Add("git push -u origin main");
+            s.ClipHistory.Add("SELECT id, email FROM users WHERE active = 1;");
             return s;
         }
 
@@ -505,14 +606,14 @@ namespace PegboardNotch
             };
             btnCollapse.Click += (s, e) => Collapse();
 
-            string[] names = { "Matikan", "Tugas", "Catatan", "Titip File" };
+            string[] names = { "Matikan", "Tugas", "Catatan", "Titip File", "Clipboard" };
             var tabTip = new ToolTip { InitialDelay = 250, ReshowDelay = 100 };
-            tabBtns = new Button[4];
-            pages = new Panel[5];
-            for (int i = 0; i < 4; i++)
+            tabBtns = new Button[5];
+            pages = new Panel[6];
+            for (int i = 0; i < 5; i++)
             {
                 int idx = i;
-                tabBtns[i] = Btn(this, "", 96 + i * 60, 52, 48, 28, "tab");
+                tabBtns[i] = Btn(this, "", 75 + i * 56, 52, 46, 28, "tab");
                 tabTip.SetToolTip(tabBtns[i], names[i]);
                 tabBtns[i].Paint += (s, e) => DrawTabIcon(e.Graphics, (Button)s, idx);
                 tabBtns[i].Click += (s, e) => SelectTab(idx);
@@ -520,14 +621,15 @@ namespace PegboardNotch
                 pages[i] = new Panel { Bounds = new Rectangle(12, 88, 396, 290), Tag = "content", Visible = false };
                 Controls.Add(pages[i]);
             }
-            pages[4] = new Panel { Bounds = new Rectangle(12, 54, 396, 324), Tag = "content", Visible = false };
-            Controls.Add(pages[4]);
+            pages[SsTab] = new Panel { Bounds = new Rectangle(12, 54, 396, 324), Tag = "content", Visible = false };
+            Controls.Add(pages[SsTab]);
 
             BuildOffPage(pages[0]);
             BuildTaskPage(pages[1]);
             BuildNotePage(pages[2]);
             BuildFilePage(pages[3]);
-            BuildSsPage(pages[4]);
+            BuildClipPage(pages[4]);
+            BuildSsPage(pages[SsTab]);
         }
 
         void BuildOffPage(Panel p)
@@ -746,6 +848,50 @@ namespace PegboardNotch
             }
         }
 
+        void BuildClipPage(Panel p)
+        {
+            Lbl(p, "15 teks terakhir yang di-copy (klik buat salin ulang):", 8, 8, 380, 18, fSmall, "muted");
+            lstClips = new ListBox { Bounds = new Rectangle(8, 30, 380, 212), IntegralHeight = false, Font = fUiReg, BorderStyle = BorderStyle.FixedSingle, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 28 };
+            lstClips.DrawItem += (s, e) =>
+            {
+                if (e.Index < 0 || e.Index >= state.ClipHistory.Count) return;
+                bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+                using (var bg = new SolidBrush(sel ? pal.Btn : pal.Inset)) e.Graphics.FillRectangle(bg, e.Bounds);
+                string raw = state.ClipHistory[e.Index].Replace("\r", " ").Replace("\n", " ↵ ").Trim();
+                TextRenderer.DrawText(e.Graphics, (e.Index + 1) + ". ", fSmall, new Rectangle(e.Bounds.X + 6, e.Bounds.Y, 24, e.Bounds.Height), pal.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(e.Graphics, raw, fUiReg, new Rectangle(e.Bounds.X + 28, e.Bounds.Y, e.Bounds.Width - 34, e.Bounds.Height), pal.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            };
+            clipTip = new ToolTip { InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 10000 };
+            lstClips.MouseMove += (s, e) =>
+            {
+                int idx = lstClips.IndexFromPoint(e.Location);
+                if (idx == lastClipTipIdx) return;
+                lastClipTipIdx = idx;
+                string tip = (idx >= 0 && idx < state.ClipHistory.Count) ? state.ClipHistory[idx] : "";
+                if (tip.Length > 500) tip = tip.Substring(0, 500) + "...";
+                clipTip.SetToolTip(lstClips, tip);
+            };
+            lstClips.MouseLeave += (s, e) => { lastClipTipIdx = -1; clipTip.SetToolTip(lstClips, ""); };
+            lstClips.MouseClick += (s, e) =>
+            {
+                int idx = lstClips.IndexFromPoint(e.Location);
+                if (idx >= 0 && idx < state.ClipHistory.Count) CopyClipAt(idx);
+                lstClips.ClearSelected();
+            };
+            p.Controls.Add(lstClips);
+
+            lblClipHint = Lbl(p, "Otomatis mencatat teks yang di-copy.", 8, 255, 258, 22, fSmall, "muted");
+            var clear = Btn(p, "Bersihkan", 274, 250, 114, 28, "");
+            clear.Click += (s, e) =>
+            {
+                if (state.ClipHistory.Count == 0) return;
+                state.ClipHistory.Clear();
+                RefreshClips();
+                SaveNow();
+                lblClipHint.Text = "Riwayat clipboard dibersihkan.";
+            };
+        }
+
         void BuildSsPage(Panel p)
         {
             picSsPreview = new PictureBox { Bounds = new Rectangle(8, 8, 380, 140), SizeMode = PictureBoxSizeMode.Zoom, BorderStyle = BorderStyle.FixedSingle };
@@ -801,7 +947,7 @@ namespace PegboardNotch
                     g.DrawLine(pen, cx - 3, cy, cx + 3, cy);
                     g.DrawLine(pen, cx - 3, cy + 3, cx + 1, cy + 3);
                 }
-                else // Folder / Titip File
+                else if (idx == 3) // Folder / Titip File
                 {
                     g.DrawLines(pen, new[]
                     {
@@ -813,6 +959,14 @@ namespace PegboardNotch
                         new Point(cx + 7, cy + 6),
                         new Point(cx - 7, cy + 6)
                     });
+                }
+                else // Clipboard
+                {
+                    g.DrawRectangle(pen, cx - 6, cy - 5, 12, 12);
+                    using (var bg = new SolidBrush(b.BackColor)) g.FillRectangle(bg, cx - 3, cy - 7, 6, 3);
+                    g.DrawRectangle(pen, cx - 3, cy - 7, 6, 3);
+                    g.DrawLine(pen, cx - 3, cy - 1, cx + 3, cy - 1);
+                    g.DrawLine(pen, cx - 3, cy + 3, cx + 2, cy + 3);
                 }
             }
         }
@@ -854,13 +1008,16 @@ namespace PegboardNotch
             var miAuto = new ToolStripMenuItem("Standby otomatis jadi garis tipis") { Checked = state.AutoHideLine };
             miAuto.Click += (s, e) => { state.AutoHideLine = !state.AutoHideLine; idleTicks = 0; SaveNow(); };
 
+            var miNet = new ToolStripMenuItem("Tampilkan kecepatan internet") { Checked = state.ShowNetSpeed };
+            miNet.Click += (s, e) => { state.ShowNetSpeed = !state.ShowNetSpeed; SyncCompactSize(); Invalidate(); SaveNow(); };
+
             var miExit = new ToolStripMenuItem("Keluar (0 MB)");
             miExit.Click += (s, e) => ExitApp();
 
             settingsMenu.Items.AddRange(new ToolStripItem[]
             {
                 miCal, miCat, miBot, new ToolStripSeparator(),
-                miAuto, new ToolStripSeparator(),
+                miAuto, miNet, new ToolStripSeparator(),
                 miExit
             });
             settingsMenu.Show(btnSettings, new Point(0, btnSettings.Height + 2));
@@ -1026,17 +1183,29 @@ namespace PegboardNotch
             return TextRenderer.MeasureText(text, f, new Size(int.MaxValue, CompactH), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
         }
 
+        string NetSpeedText()
+        {
+            return "↓" + Core.FormatSpeed(netDown) + " ↑" + Core.FormatSpeed(netUp);
+        }
+
         int CalcCompactWidth()
         {
+            if (hudKind != "")
+            {
+                int hw = 40 + MeasureUi(hudLabel, fUi) + (hudPct >= 0 ? 96 : 16);
+                return Math.Max(190, Math.Min(360, hw));
+            }
+
             string timerText, taskText, suffixText;
             GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out suffixText);
+            int netExtra = state.ShowNetSpeed ? (MeasureUi(NetSpeedText(), fSmall) + 10) : 0;
             if (timerText == "" && taskText == "" && suffixText == "")
-                return Math.Max(120, 46 + MeasureUi("Pegboard ▾", fUi) + 14);
+                return Math.Max(120, 46 + MeasureUi("Pegboard ▾", fUi) + netExtra + 14);
 
             int w = 46;
             if (timerText != "") w += MeasureUi(timerText, fUi) + (taskText != "" || suffixText != "" ? 10 : 0);
-            w += MeasureUi(taskText, fUi) + MeasureUi(suffixText, fUi);
-            return Math.Max(120, Math.Min(MaxCompactW, w + 14));
+            w += MeasureUi(taskText, fUi) + MeasureUi(suffixText, fUi) + netExtra;
+            return Math.Max(120, Math.Min(state.ShowNetSpeed ? MaxCompactNetW : MaxCompactW, w + 14));
         }
 
         void SyncCompactSize()
@@ -1054,6 +1223,7 @@ namespace PegboardNotch
         {
             expanded = false;
             slimLine = false;
+            hudKind = "";
             idleTicks = 0;
             ssAutoOpened = false;
             ssCurrent = null;
@@ -1066,6 +1236,8 @@ namespace PegboardNotch
         {
             expanded = false;
             slimLine = true;
+            hudKind = "";
+            prevNetRx = -1;
             foreach (Control c in Controls) c.Visible = false;
             AnimateTo(LineW, LineH, null);
         }
@@ -1074,6 +1246,7 @@ namespace PegboardNotch
         {
             expanded = true;
             slimLine = false;
+            hudKind = "";
             idleTicks = 0;
             if (shotArgs == null) Activate();
             AnimateTo(ExpandedW, ExpandedH, () =>
@@ -1087,16 +1260,16 @@ namespace PegboardNotch
 
         void SelectTab(int i)
         {
-            bool isSs = i == 4;
+            bool isSs = i == SsTab;
             if (!isSs) { tab = i; ssAutoOpened = false; }
-            for (int k = 0; k < 4; k++)
+            for (int k = 0; k < 5; k++)
             {
                 tabBtns[k].Visible = !isSs;
                 pages[k].Visible = !isSs && k == i;
                 tabBtns[k].Tag = k == i ? "tab-on" : "tab";
                 Style(tabBtns[k]);
             }
-            pages[4].Visible = isSs;
+            pages[SsTab].Visible = isSs;
             if (i == 0) UpdateOff();
             if (i == 1) txtTask.Focus();
             if (i == 2) { txtNote.Focus(); txtNote.SelectionStart = txtNote.TextLength; }
@@ -1125,7 +1298,7 @@ namespace PegboardNotch
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (expanded && pages[4].Visible && ssCurrent != null)
+            if (expanded && pages[SsTab].Visible && ssCurrent != null)
             {
                 if (e.KeyCode == Keys.Escape) { e.Handled = true; e.SuppressKeyPress = true; DiscardCurrentSs(); return; }
                 if (e.Control && e.KeyCode == Keys.C && !(ActiveControl == txtSsName && txtSsName.SelectionLength > 0))
@@ -1216,6 +1389,49 @@ namespace PegboardNotch
             pg = null;
         }
 
+        void DrawHud(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int cx = 20, cy = Height / 2;
+            Color icCol = pal.Board.GetBrightness() < 0.45f ? pal.Lcd : pal.Accent;
+            using (var pen = new Pen(icCol, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                if (hudKind == "vol")
+                {
+                    g.DrawLines(pen, new[] { new Point(cx - 6, cy - 2), new Point(cx - 3, cy - 2), new Point(cx + 1, cy - 6), new Point(cx + 1, cy + 6), new Point(cx - 3, cy + 2), new Point(cx - 6, cy + 2), new Point(cx - 6, cy - 2) });
+                    if (hudPct <= 0) { g.DrawLine(pen, cx + 4, cy - 3, cx + 8, cy + 3); g.DrawLine(pen, cx + 8, cy - 3, cx + 4, cy + 3); }
+                    else { g.DrawArc(pen, cx + 1, cy - 4, 6, 8, -55, 110); if (hudPct >= 45) g.DrawArc(pen, cx + 2, cy - 7, 9, 14, -55, 110); }
+                }
+                else if (hudKind == "bri")
+                {
+                    g.DrawEllipse(pen, cx - 3, cy - 3, 6, 6);
+                    for (int a = 0; a < 8; a++)
+                    {
+                        double rad = a * Math.PI / 4.0;
+                        g.DrawLine(pen, cx + (float)(Math.Cos(rad) * 5.2), cy + (float)(Math.Sin(rad) * 5.2), cx + (float)(Math.Cos(rad) * 7.5), cy + (float)(Math.Sin(rad) * 7.5));
+                    }
+                }
+                else // bt
+                {
+                    g.DrawLines(pen, new[] { new Point(cx - 4, cy - 4), new Point(cx + 4, cy + 4), new Point(cx, cy + 7), new Point(cx, cy - 7), new Point(cx + 4, cy - 4), new Point(cx - 4, cy + 4) });
+                }
+            }
+
+            const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+            int barSpace = hudPct >= 0 ? 94 : 12;
+            TextRenderer.DrawText(g, hudLabel, fUi, new Rectangle(36, 0, Math.Max(20, Width - 36 - barSpace), Height), pal.Text, flags);
+
+            if (hudPct >= 0)
+            {
+                var track = new Rectangle(Width - 88, (Height - 6) / 2, 76, 6);
+                using (var tb = new SolidBrush(pal.Inset)) g.FillRectangle(tb, track);
+                using (var tp = new Pen(pal.Border)) g.DrawRectangle(tp, track);
+                int fillW = (int)Math.Round(74 * Math.Max(0, Math.Min(100, hudPct)) / 100.0);
+                if (fillW > 0)
+                    using (var fb = new SolidBrush(pal.Accent)) g.FillRectangle(fb, track.X + 1, track.Y + 1, fillW, 4);
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
@@ -1237,14 +1453,26 @@ namespace PegboardNotch
 
             if (!expanded)
             {
+                if (hudKind != "") { DrawHud(g); return; }
+
                 DrawPet(g, 10, 4, 1.3f);
                 string timerText, taskText, suffixText;
                 GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out suffixText);
                 const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
 
+                int rightReserve = 12;
+                if (state.ShowNetSpeed)
+                {
+                    string nt = NetSpeedText();
+                    int nw = MeasureUi(nt, fSmall);
+                    Color nc = (netDown >= 1024 || netUp >= 1024) ? pal.Text : pal.Muted;
+                    TextRenderer.DrawText(g, nt, fSmall, new Rectangle(Width - 10 - nw, 0, nw + 4, Height), nc, flags);
+                    rightReserve = nw + 18;
+                }
+
                 if (timerText == "" && taskText == "" && suffixText == "")
                 {
-                    TextRenderer.DrawText(g, "Pegboard ▾", fUi, new Rectangle(46, 0, Width - 56, Height), pal.Text, flags);
+                    TextRenderer.DrawText(g, "Pegboard ▾", fUi, new Rectangle(46, 0, Math.Max(20, Width - 46 - rightReserve), Height), pal.Text, flags);
                     return;
                 }
 
@@ -1257,7 +1485,7 @@ namespace PegboardNotch
                     x += tw + 10;
                 }
 
-                int avail = Math.Max(0, Width - 12 - x);
+                int avail = Math.Max(0, Width - rightReserve - x);
                 if (avail <= 0) return;
                 if (taskText != "" && suffixText != "")
                 {
@@ -1304,7 +1532,8 @@ namespace PegboardNotch
             if (!Visible) return;
             if (!expanded)
             {
-                if (state.AutoHideLine && !pinned && !slimLine && modal == 0)
+                if (state.ShowNetSpeed && !slimLine && hudKind == "" && shotArgs == null) UpdateNetSpeed();
+                if (state.AutoHideLine && !pinned && !slimLine && hudKind == "" && modal == 0)
                 {
                     var pt = PointToClient(Cursor.Position);
                     if (new Rectangle(-6, -2, Width + 12, Height + 8).Contains(pt)) idleTicks = 0;
@@ -1755,7 +1984,7 @@ namespace PegboardNotch
             {
                 ssAutoOpened = !expanded;
                 if (!Visible) { userHidden = false; hiddenByFull = false; Show(); }
-                Expand(4);
+                Expand(SsTab);
             }
         }
 
@@ -1877,6 +2106,313 @@ namespace PegboardNotch
             ShowNextSs(false);
         }
 
+        // ---------- clipboard / network / hud / bluetooth ----------
+        sealed class AudioVolCallback : IAudioEndpointVolumeCallback
+        {
+            readonly NotchForm owner;
+            public AudioVolCallback(NotchForm owner) { this.owner = owner; }
+            public int OnNotify(IntPtr pNotify)
+            {
+                if (pNotify == IntPtr.Zero || !owner.IsHandleCreated || owner.IsDisposed) return 0;
+                try
+                {
+                    bool muted = Marshal.ReadInt32(pNotify, 16) != 0;
+                    byte[] fb = new byte[4];
+                    Marshal.Copy(new IntPtr(pNotify.ToInt64() + 20), fb, 0, 4);
+                    int pct = (int)Math.Round(Math.Max(0f, Math.Min(1f, BitConverter.ToSingle(fb, 0))) * 100f);
+                    owner.BeginInvoke((Action)(() => owner.OnAudioChanged(pct, muted)));
+                }
+                catch { }
+                return 0;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (shotArgs == null && !clipListenerAdded)
+            {
+                try { clipListenerAdded = AddClipboardFormatListener(Handle); } catch { }
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x031D && shotArgs == null && !ignoringClip) // WM_CLIPBOARDUPDATE
+            {
+                try
+                {
+                    if (Clipboard.ContainsText())
+                    {
+                        string t = Clipboard.GetText();
+                        if (Core.AddClip(state, t)) { RefreshClips(); SaveNow(); }
+                    }
+                }
+                catch { }
+            }
+            else if (m.Msg == 0x0219 && shotArgs == null && (int)m.WParam == 0x0007) // WM_DEVICECHANGE / DBT_DEVNODES_CHANGED
+            {
+                if (btTimer != null) { btTimer.Stop(); btTimer.Start(); }
+            }
+            base.WndProc(ref m);
+        }
+
+        void RefreshClips()
+        {
+            if (lstClips == null) return;
+            lstClips.BeginUpdate();
+            lstClips.Items.Clear();
+            for (int i = 0; i < state.ClipHistory.Count; i++) lstClips.Items.Add(state.ClipHistory[i]);
+            lstClips.EndUpdate();
+        }
+
+        void CopyClipAt(int idx)
+        {
+            if (idx < 0 || idx >= state.ClipHistory.Count) return;
+            string text = state.ClipHistory[idx];
+            ignoringClip = true;
+            try
+            {
+                Clipboard.SetText(text);
+                Core.AddClip(state, text);
+                RefreshClips();
+                SaveNow();
+                lblClipHint.Text = "Disalin ulang ke Clipboard!";
+            }
+            catch (Exception ex) { lblClipHint.Text = "Gagal menyalin: " + ex.Message; }
+            finally { BeginInvoke((Action)(() => { ignoringClip = false; })); }
+        }
+
+        void UpdateNetSpeed()
+        {
+            try
+            {
+                long rx = 0, tx = 0;
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    var nt = ni.NetworkInterfaceType;
+                    if (nt == NetworkInterfaceType.Loopback || nt == NetworkInterfaceType.Tunnel) continue;
+                    string desc = (ni.Name + " " + ni.Description).ToLowerInvariant();
+                    if (desc.Contains("vmware") || desc.Contains("virtualbox") || desc.Contains("vethernet") || desc.Contains("hyper-v") || desc.Contains("loopback")) continue;
+                    var st = ni.GetIPv4Statistics();
+                    rx += st.BytesReceived;
+                    tx += st.BytesSent;
+                }
+                if (prevNetRx >= 0 && rx >= prevNetRx && tx >= prevNetTx)
+                {
+                    netDown = rx - prevNetRx;
+                    netUp = tx - prevNetTx;
+                }
+                else { netDown = 0; netUp = 0; }
+                prevNetRx = rx;
+                prevNetTx = tx;
+            }
+            catch { netDown = 0; netUp = 0; }
+        }
+
+        void TriggerHud(string kind, string label, int pct, int durationMs)
+        {
+            if (expanded) return;
+            if (hudKind == "") hudRestoreSlim = slimLine;
+            hudKind = kind;
+            hudLabel = label;
+            hudPct = pct;
+            hudUntil = DateTime.Now.AddMilliseconds(durationMs);
+            slimLine = false;
+            idleTicks = 0;
+            if (!Visible && !hiddenByFull && !userHidden) Show();
+            AnimateTo(CalcCompactWidth(), CompactH, null);
+            Invalidate();
+            hudTimer.Start();
+        }
+
+        void OnHudTick(object sender, EventArgs e)
+        {
+            if (hudKind == "" || DateTime.Now < hudUntil) return;
+            hudTimer.Stop();
+            hudKind = "";
+            if (expanded) return;
+            if (hudRestoreSlim && state.AutoHideLine && !pinned) SetSlimLine();
+            else Collapse();
+        }
+
+        void OnAudioChanged(int pct, bool muted)
+        {
+            if (pct == lastAudioPct && muted == lastAudioMute) return;
+            lastAudioPct = pct;
+            lastAudioMute = muted;
+            TriggerHud("vol", muted ? "Mute" : ("Volume " + pct + "%"), muted ? 0 : pct, 2000);
+        }
+
+        void StartSystemWatchers()
+        {
+            InitAudioWatcher();
+            try
+            {
+                briWatcher = new ManagementEventWatcher(new ManagementScope("root\\WMI"), new EventQuery("SELECT * FROM WmiMonitorBrightnessEvent"));
+                briWatcher.EventArrived += (s, e) =>
+                {
+                    try
+                    {
+                        int pct = Convert.ToInt32(e.NewEvent.Properties["Brightness"].Value);
+                        if (IsHandleCreated && !IsDisposed)
+                            BeginInvoke((Action)(() => TriggerHud("bri", "Layar " + pct + "%", pct, 2000)));
+                    }
+                    catch { }
+                };
+                briWatcher.Start();
+            }
+            catch { briWatcher = null; }
+
+            try
+            {
+                var initBt = ScanConnectedBluetooth();
+                foreach (var kv in initBt) btConnected.Add(kv.Key);
+            }
+            catch { }
+        }
+
+        void InitAudioWatcher()
+        {
+            try
+            {
+                if (audioVol != null && audioCb != null) { try { audioVol.UnregisterControlChangeNotify(audioCb); } catch { } }
+                audioVol = null;
+                var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+                IMMDevice dev;
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return;
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                object obj;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null) return;
+                audioVol = (IAudioEndpointVolume)obj;
+                float lv;
+                if (audioVol.GetMasterVolumeLevelScalar(out lv) == 0)
+                    lastAudioPct = (int)Math.Round(Math.Max(0f, Math.Min(1f, lv)) * 100f);
+                audioCb = new AudioVolCallback(this);
+                audioVol.RegisterControlChangeNotify(audioCb);
+            }
+            catch { audioVol = null; }
+        }
+
+        internal static string CleanBtDeviceName(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string n = raw.Trim();
+            string[] suffixes = { " Hands-Free AG", " Hands-Free HF", " Avrcp Transport", " A2DP SNK", " Stereo" };
+            foreach (var sf in suffixes)
+                if (n.EndsWith(sf, StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - sf.Length).Trim();
+            string[] ignore =
+            {
+                "Generic ", "Service Discovery", "Device Information", "Device Identification",
+                "Bluetooth LE Generic", "Bluetooth Low Energy", "Bluetooth HID", "Standard Serial over Bluetooth",
+                "Personal Area Network", "Phonebook Access", "MAP ", "AAP ", "Wireless iAP", "GATT",
+                "Intel(", "Realtek", "MediaTek", "Qualcomm", "Microsoft Bluetooth"
+            };
+            foreach (var ig in ignore)
+                if (n.StartsWith(ig, StringComparison.OrdinalIgnoreCase)) return "";
+            return n;
+        }
+
+        static Dictionary<string, int> ScanConnectedBluetooth()
+        {
+            var res = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var batKey = new DEVPROPKEY { fmtid = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), pid = 2 };
+            var connKey = new DEVPROPKEY { fmtid = new Guid("83DA6326-97A6-4088-9453-A1923F573B29"), pid = 15 };
+            byte[] buf = new byte[512];
+            foreach (string en in new[] { "BTHENUM", "BTHLE" })
+            {
+                IntPtr h = SetupDiGetClassDevs(IntPtr.Zero, en, IntPtr.Zero, 0x06); // DIGCF_PRESENT | DIGCF_ALLCLASSES
+                if (h == IntPtr.Zero || h == new IntPtr(-1)) continue;
+                try
+                {
+                    var di = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA)) };
+                    for (uint i = 0; SetupDiEnumDeviceInfo(h, i, ref di); i++)
+                    {
+                        uint pt, req;
+                        if (SetupDiGetDevicePropertyW(h, ref di, ref connKey, out pt, buf, 4, out req, 0) && req >= 1 && buf[0] == 0)
+                            continue;
+
+                        uint regType;
+                        string rawName = "";
+                        if (SetupDiGetDeviceRegistryProperty(h, ref di, 0x0C, out regType, buf, (uint)buf.Length, out req) && req > 2)
+                            rawName = Encoding.Unicode.GetString(buf, 0, (int)req - 2).TrimEnd('\0');
+                        else if (SetupDiGetDeviceRegistryProperty(h, ref di, 0x00, out regType, buf, (uint)buf.Length, out req) && req > 2)
+                            rawName = Encoding.Unicode.GetString(buf, 0, (int)req - 2).TrimEnd('\0');
+
+                        string name = CleanBtDeviceName(rawName);
+                        if (name.Length == 0) continue;
+
+                        int bat = -1;
+                        if (SetupDiGetDevicePropertyW(h, ref di, ref batKey, out pt, buf, 4, out req, 0) && req >= 1 && buf[0] <= 100)
+                            bat = buf[0];
+
+                        int prev;
+                        if (!res.TryGetValue(name, out prev) || (bat >= 0 && prev < 0))
+                            res[name] = bat;
+                    }
+                }
+                finally { SetupDiDestroyDeviceInfoList(h); }
+            }
+            return res;
+        }
+
+        void OnBtTimerTick(object sender, EventArgs e)
+        {
+            btTimer.Stop();
+            try
+            {
+                var cur = ScanConnectedBluetooth();
+                string newlyConnected = null;
+                int newlyBat = -1;
+                foreach (var kv in cur)
+                {
+                    if (!btConnected.Contains(kv.Key))
+                    {
+                        newlyConnected = kv.Key;
+                        newlyBat = kv.Value;
+                        break;
+                    }
+                }
+                if (newlyConnected == null && btPendingFollowup != null && cur.ContainsKey(btPendingFollowup) && cur[btPendingFollowup] >= 0)
+                {
+                    newlyConnected = btPendingFollowup;
+                    newlyBat = cur[btPendingFollowup];
+                    btPendingFollowup = null;
+                }
+                btConnected.Clear();
+                foreach (var kv in cur) btConnected.Add(kv.Key);
+
+                if (newlyConnected != null)
+                {
+                    InitAudioWatcher(); // rebind default audio endpoint if headset took over
+                    string label = newlyBat >= 0 ? (newlyConnected + " · " + newlyBat + "%") : (newlyConnected + " · Terhubung");
+                    TriggerHud("bt", label, newlyBat, 3500);
+                    if (newlyBat < 0 && btPendingFollowup == null)
+                    {
+                        btPendingFollowup = newlyConnected;
+                        btTimer.Interval = 1600;
+                        btTimer.Start();
+                    }
+                    else btTimer.Interval = 1100;
+                }
+                else
+                {
+                    btPendingFollowup = null;
+                    btTimer.Interval = 1100;
+                }
+            }
+            catch { }
+        }
+
+        void CleanupWatchers()
+        {
+            if (clipListenerAdded && IsHandleCreated) { try { RemoveClipboardFormatListener(Handle); } catch { } clipListenerAdded = false; }
+            if (audioVol != null && audioCb != null) { try { audioVol.UnregisterControlChangeNotify(audioCb); } catch { } audioVol = null; }
+            if (briWatcher != null) { try { briWatcher.Stop(); briWatcher.Dispose(); } catch { } briWatcher = null; }
+            if (ssWatcher != null) { ssWatcher.Dispose(); ssWatcher = null; }
+        }
+
         // ---------- save / tray / exit ----------
         void SaveNow()
         {
@@ -1929,7 +2465,7 @@ namespace PegboardNotch
             SaveNow();
             foreach (var b in iconCache.Values) if (b != null) b.Dispose();
             iconCache.Clear();
-            if (ssWatcher != null) { ssWatcher.Dispose(); ssWatcher = null; }
+            CleanupWatchers();
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             Application.Exit();
         }
@@ -1940,7 +2476,7 @@ namespace PegboardNotch
             SaveNow();
             foreach (var b in iconCache.Values) if (b != null) b.Dispose();
             iconCache.Clear();
-            if (ssWatcher != null) { ssWatcher.Dispose(); ssWatcher = null; }
+            CleanupWatchers();
             if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             base.OnFormClosing(e);
         }
@@ -1954,15 +2490,19 @@ namespace PegboardNotch
                 string view = shotArgs[1];
                 if (view == "matikan-aktif") { shutdownAt = DateTime.Now.AddMinutes(29).AddSeconds(41); view = "matikan"; }
                 if (view == "catatan-kosong") { txtNote.Text = ""; view = "catatan"; }
-                if (view == "compact-idle") { state.Tasks.Clear(); state.Files.Clear(); shutdownAt = DateTime.MinValue; view = "compact"; }
-                if (view == "compact-timer") { shutdownAt = DateTime.Now.AddMinutes(44).AddSeconds(59); view = "compact"; }
-                if (view == "compact-timer-only") { state.Tasks.Clear(); state.Files.Clear(); shutdownAt = DateTime.Now.AddMinutes(44).AddSeconds(59); view = "compact"; }
-                int idx = Array.IndexOf(new[] { "matikan", "tugas", "catatan", "file", "ss" }, view);
+                if (view == "compact-idle") { state.Tasks.Clear(); state.Files.Clear(); state.ShowNetSpeed = false; shutdownAt = DateTime.MinValue; view = "compact"; }
+                if (view == "compact-timer") { state.ShowNetSpeed = false; shutdownAt = DateTime.Now.AddMinutes(44).AddSeconds(59); view = "compact"; }
+                if (view == "compact-timer-only") { state.Tasks.Clear(); state.Files.Clear(); state.ShowNetSpeed = false; shutdownAt = DateTime.Now.AddMinutes(44).AddSeconds(59); view = "compact"; }
+                if (view == "compact-net") { netDown = 1480000; netUp = 94208; state.ShowNetSpeed = true; view = "compact"; }
+                int idx = Array.IndexOf(new[] { "matikan", "tugas", "catatan", "file", "clip", "ss" }, view);
                 if (idx >= 0) Expand(idx);
                 else if (view == "line") SetSlimLine();
+                else if (view == "hud-vol") TriggerHud("vol", "Volume 68%", 68, 5000);
+                else if (view == "hud-bri") TriggerHud("bri", "Layar 40%", 40, 5000);
+                else if (view == "hud-bt") TriggerHud("bt", "AirPods Hafiz · 85%", 85, 5000);
                 else Collapse();
                 if (idx == 0) OffStatus(shutdownAt > DateTime.Now ? "Timer jalan! Laptop mati jam " + shutdownAt.ToString("HH:mm") + " (30 menit lagi)." : lblOffStatus.Text, false);
-                if (idx == 4)
+                if (idx == SsTab)
                 {
                     var bmpSample = new Bitmap(280, 140);
                     using (var sg = Graphics.FromImage(bmpSample))
@@ -2069,6 +2609,12 @@ namespace PegboardNotch
                 cs.Tasks.Add(new TaskItem { Text = "Tugas 4" });
                 NotchForm.GetCompactParts(cs, DateTime.MinValue, now, out cTimer, out cTask, out cFile);
                 check(cTimer == "" && cTask == "• Belajar besok" && cFile == " (+3) · 2 file", "compact multi tugas + file");
+                var clipSt = new NotchState();
+                for (int ci = 1; ci <= 18; ci++) Core.AddClip(clipSt, "teks " + ci);
+                Core.AddClip(clipSt, "teks 10");
+                check(clipSt.ClipHistory.Count == 15 && clipSt.ClipHistory[0] == "teks 10" && !Core.AddClip(clipSt, "teks 10") && !Core.AddClip(clipSt, "   "), "clipboard history dedup + batas 15");
+                check(Core.FormatSpeed(0) == "0K" && Core.FormatSpeed(500) == "1K" && Core.FormatSpeed(49152) == "48K" && Core.FormatSpeed(1572864) == "1.5M", "format kecepatan internet");
+                check(NotchForm.CleanBtDeviceName("AirPods Hafiz Hands-Free AG") == "AirPods Hafiz" && NotchForm.CleanBtDeviceName("Generic Attribute Profile") == "", "filter nama bluetooth");
                 using (var iw = NotchForm.LoadShellIcon("doc.docx", false))
                 using (var ip = NotchForm.LoadShellIcon("file.pdf", false))
                 using (var id = NotchForm.LoadShellIcon("folder", true))

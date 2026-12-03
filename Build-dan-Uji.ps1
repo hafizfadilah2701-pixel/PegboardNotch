@@ -9,7 +9,7 @@ Get-Process PegboardNotch -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 
 & $csc /nologo /target:winexe /optimize+ /out:PegboardNotch.exe `
-    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Core.dll `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Core.dll /r:System.Management.dll `
     PegboardNotch.cs
 if ($LASTEXITCODE -ne 0) { Write-Output 'BUILD FAILED'; exit 1 }
 Write-Output 'BUILD OK'
