@@ -491,7 +491,17 @@ namespace PegboardNotch
             settingsMenu.Opened += (s, e) => modal++;
             settingsMenu.Closed += (s, e) => { if (modal > 0) modal--; };
             btnSettings.Click += (s, e) => ShowSettingsMenu();
-            btnPin.Click += (s, e) => { pinned = !pinned; state.Pinned = pinned; idleTicks = 0; btnPin.Tag = pinned ? "head-on" : "head"; Style(btnPin); SaveNow(); };
+            btnPin.Click += (s, e) =>
+            {
+                pinned = !pinned;
+                state.Pinned = pinned;
+                idleTicks = 0;
+                ssAutoOpened = false;
+                btnPin.Tag = pinned ? "head-on" : "head";
+                Style(btnPin);
+                SaveNow();
+                if (!pinned) Collapse();
+            };
             btnCollapse.Click += (s, e) => Collapse();
 
             string[] names = { "Matikan", "Tugas", "Catatan", "Titip File" };
@@ -1030,7 +1040,7 @@ namespace PegboardNotch
         void SelectTab(int i)
         {
             bool isSs = i == 4;
-            if (!isSs) tab = i;
+            if (!isSs) { tab = i; ssAutoOpened = false; }
             for (int k = 0; k < 4; k++)
             {
                 tabBtns[k].Visible = !isSs;
@@ -1229,6 +1239,12 @@ namespace PegboardNotch
             {
                 Invalidate(new Rectangle(0, 0, 196, 50));
                 if (tab == 0) UpdateOff();
+                if (state.AutoHideLine && !pinned && modal == 0 && !ssAutoOpened && !(ActiveControl is TextBox))
+                {
+                    var pt = PointToClient(Cursor.Position);
+                    if (new Rectangle(-6, -2, Width + 12, Height + 8).Contains(pt)) idleTicks = 0;
+                    else if (++idleTicks >= 3) Collapse();
+                }
             }
         }
 
