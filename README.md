@@ -3,7 +3,7 @@
 Floating notch ringan untuk Windows (native WinForms, ~26–41 MB RAM, 0% CPU saat idle).
 
 ## Fitur
-- **Bento Control Center & Volume per Aplikasi**: kartu status Wi-Fi & Bluetooth + baterai, tombol cepat **Kunci / Sleep / Timer**, kontrol media universal (`⏮ ⏯ ⏭`), slider penuh **Brightness & Volume** (klik ikon untuk Mute), serta **Per-App Volume Mixer** untuk mengatur volume tiap aplikasi secara terpisah.
+- **Bento Control Center, Wi-Fi/Bluetooth Interaktif & Volume per Aplikasi**: klik kartu **Wi-Fi** atau **Bluetooth** untuk langsung membuka sub-tampilan di dalam notch (toggle ON/OFF radio, sambung/putus jaringan Wi-Fi tersimpan, sambung/putus perangkat TWS/Bluetooth *paired* + baterai `%`), tombol cepat **Kunci / Sleep / Timer**, kontrol media universal (`⏮ ⏯ ⏭`), slider penuh **Brightness & Volume** (klik ikon untuk Mute), serta **Per-App Volume Mixer**.
 - **Matikan Otomatis**: preset cepat (15m / 30m / 1j / 2j), input durasi menit atau jam tertentu, hitung mundur besar, dan tombol **Matikan Sekarang** dengan konfirmasi.
 - **Tugas**: checklist cepat (klik untuk mencentang dengan efek coret).
 - **Catatan**: catatan cepat yang tersimpan otomatis saat mengetik.

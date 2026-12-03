@@ -16,9 +16,26 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Windows.Devices.Radios;
 
 namespace PegboardNotch
 {
+    public class WifiNetItem
+    {
+        public string Ssid { get; set; }
+        public int Signal { get; set; }
+        public bool Secured { get; set; }
+        public bool Saved { get; set; }
+        public bool Connected { get; set; }
+    }
+
+    public class BtDevItem
+    {
+        public string Name { get; set; }
+        public ulong Mac { get; set; }
+        public bool Connected { get; set; }
+        public int Battery { get; set; }
+    }
     public class TaskItem
     {
         public string Text { get; set; }
@@ -223,10 +240,11 @@ namespace PegboardNotch
             return (bytesPerSec / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + "M";
         }
 
-        public static string ParseWlanStatus(string output)
+        public static bool ParseWlanInterface(string output, out string ssid, out int signal)
         {
-            if (string.IsNullOrEmpty(output)) return "";
-            string state = "", ssid = "", sig = "";
+            ssid = ""; signal = 0;
+            if (string.IsNullOrEmpty(output)) return false;
+            string state = "";
             foreach (var raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 int colon = raw.IndexOf(':');
@@ -235,10 +253,96 @@ namespace PegboardNotch
                 string v = raw.Substring(colon + 1).Trim();
                 if (string.Equals(k, "State", StringComparison.OrdinalIgnoreCase)) state = v;
                 else if (string.Equals(k, "SSID", StringComparison.OrdinalIgnoreCase) && ssid.Length == 0) ssid = v;
-                else if (string.Equals(k, "Signal", StringComparison.OrdinalIgnoreCase)) sig = v;
+                else if (string.Equals(k, "Signal", StringComparison.OrdinalIgnoreCase))
+                    int.TryParse(v.TrimEnd('%', ' '), NumberStyles.Integer, CultureInfo.InvariantCulture, out signal);
             }
-            if (!string.Equals(state, "connected", StringComparison.OrdinalIgnoreCase) || ssid.Length == 0) return "";
-            return sig.Length > 0 ? (ssid + " · " + sig) : ssid;
+            return string.Equals(state, "connected", StringComparison.OrdinalIgnoreCase) && ssid.Length > 0;
+        }
+
+        public static string ParseWlanStatus(string output)
+        {
+            string ssid; int sig;
+            if (!ParseWlanInterface(output, out ssid, out sig)) return "";
+            return sig > 0 ? (ssid + " · " + sig + "%") : ssid;
+        }
+
+        public static HashSet<string> ParseWlanProfiles(string output)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(output)) return set;
+            foreach (var raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int colon = raw.IndexOf(':');
+                if (colon <= 0) continue;
+                string k = raw.Substring(0, colon).Trim();
+                string v = raw.Substring(colon + 1).Trim();
+                if (v.Length > 0 && (k.IndexOf("Profile", StringComparison.OrdinalIgnoreCase) >= 0 || k.IndexOf("Profil", StringComparison.OrdinalIgnoreCase) >= 0))
+                    set.Add(v);
+            }
+            return set;
+        }
+
+        public static List<WifiNetItem> ParseWlanNetworks(string output, string connectedSsid, int connectedSignal, HashSet<string> savedProfiles)
+        {
+            var bySsid = new Dictionary<string, WifiNetItem>(StringComparer.OrdinalIgnoreCase);
+            WifiNetItem cur = null;
+            if (!string.IsNullOrEmpty(output))
+            {
+                foreach (var raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int colon = raw.IndexOf(':');
+                    if (colon <= 0) continue;
+                    string k = raw.Substring(0, colon).Trim();
+                    string v = raw.Substring(colon + 1).Trim();
+                    if (k.StartsWith("SSID ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (v.Length == 0) { cur = null; continue; }
+                        if (!bySsid.TryGetValue(v, out cur))
+                        {
+                            cur = new WifiNetItem
+                            {
+                                Ssid = v,
+                                Saved = savedProfiles != null && savedProfiles.Contains(v),
+                                Connected = !string.IsNullOrEmpty(connectedSsid) && string.Equals(v, connectedSsid, StringComparison.OrdinalIgnoreCase)
+                            };
+                            if (cur.Connected) cur.Saved = true;
+                            bySsid[v] = cur;
+                        }
+                    }
+                    else if (cur != null && (string.Equals(k, "Authentication", StringComparison.OrdinalIgnoreCase) || string.Equals(k, "Autentikasi", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (!string.Equals(v, "Open", StringComparison.OrdinalIgnoreCase) && !string.Equals(v, "Terbuka", StringComparison.OrdinalIgnoreCase))
+                            cur.Secured = true;
+                    }
+                    else if (cur != null && (string.Equals(k, "Signal", StringComparison.OrdinalIgnoreCase) || string.Equals(k, "Sinyal", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        int sig;
+                        if (int.TryParse(v.TrimEnd('%', ' '), NumberStyles.Integer, CultureInfo.InvariantCulture, out sig) && sig > cur.Signal)
+                            cur.Signal = sig;
+                    }
+                }
+            }
+            if (!string.IsNullOrEmpty(connectedSsid))
+            {
+                WifiNetItem conn;
+                if (!bySsid.TryGetValue(connectedSsid, out conn))
+                {
+                    conn = new WifiNetItem { Ssid = connectedSsid, Signal = connectedSignal > 0 ? connectedSignal : 80, Secured = true, Saved = true, Connected = true };
+                    bySsid[connectedSsid] = conn;
+                }
+                else
+                {
+                    conn.Connected = true;
+                    conn.Saved = true;
+                    if (conn.Signal <= 0 && connectedSignal > 0) conn.Signal = connectedSignal;
+                }
+            }
+            return bySsid.Values
+                .OrderByDescending(x => x.Connected)
+                .ThenByDescending(x => x.Saved)
+                .ThenByDescending(x => x.Signal)
+                .ThenBy(x => x.Ssid, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         static int RunShutdown(string args)
@@ -427,10 +531,26 @@ namespace PegboardNotch
         [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiEnumDeviceInfo(IntPtr devInfoSet, uint memberIndex, ref SP_DEVINFO_DATA devInfoData);
         [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetupDiGetDeviceRegistryProperty(IntPtr devInfoSet, ref SP_DEVINFO_DATA devInfoData, uint prop, out uint regDataType, byte[] propBuffer, uint propBufferSize, out uint requiredSize);
         [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetupDiGetDevicePropertyW(IntPtr devInfoSet, ref SP_DEVINFO_DATA devInfoData, ref DEVPROPKEY propKey, out uint propType, byte[] propBuffer, uint propBufferSize, out uint requiredSize, uint flags);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetupDiGetDeviceInstanceId(IntPtr devInfoSet, ref SP_DEVINFO_DATA devInfoData, StringBuilder deviceInstanceId, int deviceInstanceIdSize, out int requiredSize);
         [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiDestroyDeviceInfoList(IntPtr devInfoSet);
+        [DllImport("bthprops.cpl", SetLastError = true)] static extern uint BluetoothSetServiceState(IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, ref Guid pGuidService, uint dwServiceFlags);
         [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
         [StructLayout(LayoutKind.Sequential)] struct SP_DEVINFO_DATA { public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
         [StructLayout(LayoutKind.Sequential)] struct DEVPROPKEY { public Guid fmtid; public uint pid; }
+        [StructLayout(LayoutKind.Sequential)] struct SYSTEMTIME { public ushort Y, M, DW, D, H, Min, S, Ms; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct BLUETOOTH_DEVICE_INFO
+        {
+            public uint dwSize;
+            public ulong Address;
+            public uint ulClassofDevice;
+            [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
+            [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
+            [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
+            public SYSTEMTIME stLastSeen;
+            public SYSTEMTIME stLastUsed;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)] public string szName;
+        }
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct SHFILEINFO
         {
@@ -595,6 +715,115 @@ namespace PegboardNotch
             }
         }
 
+        sealed class ToggleSwitch : Control
+        {
+            public bool Checked;
+            public bool Busy;
+            public Action<bool> Toggled;
+            readonly NotchForm host;
+
+            public ToggleSwitch(NotchForm host)
+            {
+                this.host = host;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                Cursor = Cursors.Hand;
+                TabStop = false;
+            }
+
+            protected override void OnMouseClick(MouseEventArgs e)
+            {
+                base.OnMouseClick(e);
+                if (e.Button != MouseButtons.Left || Busy) return;
+                Checked = !Checked;
+                Invalidate();
+                if (Toggled != null) Toggled(Checked);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var pal = host.pal;
+                using (var ch = new SolidBrush(pal.Chassis)) g.FillRectangle(ch, 0, 0, Width, Height);
+                int d = Height - 1;
+                using (var path = new GraphicsPath())
+                {
+                    path.AddArc(0, 0, d, d, 90, 180);
+                    path.AddArc(Width - 1 - d, 0, d, d, -90, 180);
+                    path.CloseFigure();
+                    using (var bg = new SolidBrush(Checked ? pal.Accent : pal.Btn)) g.FillPath(bg, path);
+                    using (var bd = new Pen(pal.BorderDark)) g.DrawPath(bd, path);
+                }
+                int r = Height - 8;
+                int tx = Checked ? (Width - r - 4) : 4;
+                using (var tb = new SolidBrush(Busy ? pal.Muted : (Checked ? Color.White : pal.Text)))
+                    g.FillEllipse(tb, tx, 4, r, r);
+            }
+        }
+
+        sealed class NetBtRow : Control
+        {
+            public bool IsWifi;
+            public string Title = "";
+            public string Status = "";
+            public bool Connected;
+            public bool Saved;
+            public int Signal;
+            public Action Clicked;
+            bool hover;
+            readonly NotchForm host;
+
+            public NetBtRow(NotchForm host)
+            {
+                this.host = host;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                Cursor = Cursors.Hand;
+                TabStop = false;
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+            protected override void OnMouseClick(MouseEventArgs e)
+            {
+                base.OnMouseClick(e);
+                if (e.Button == MouseButtons.Left && Clicked != null) Clicked();
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var pal = host.pal;
+                using (var bg = new SolidBrush((hover || Connected) ? pal.Btn : pal.Chassis))
+                    g.FillRectangle(bg, 0, 0, Width, Height);
+                using (var bd = new Pen(Connected ? pal.Accent : pal.Border))
+                    g.DrawRectangle(bd, 0, 0, Width - 1, Height - 1);
+
+                if (IsWifi)
+                {
+                    int bars = Signal >= 75 ? 4 : (Signal >= 50 ? 3 : (Signal >= 25 ? 2 : 1));
+                    for (int b = 0; b < 4; b++)
+                    {
+                        int bh = 4 + b * 3;
+                        using (var sb = new SolidBrush(b < bars ? (Connected ? pal.Accent : pal.Text) : pal.Border))
+                            g.FillRectangle(sb, 10 + b * 4, 25 - bh, 3, bh);
+                    }
+                }
+                else
+                {
+                    int cx = 18, cy = Height / 2;
+                    using (var ip = new Pen(Connected ? pal.Accent : pal.Text, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                        g.DrawLines(ip, new[] { new Point(cx - 3, cy - 3), new Point(cx + 3, cy + 3), new Point(cx, cy + 6), new Point(cx, cy - 6), new Point(cx + 3, cy - 3), new Point(cx - 3, cy + 3) });
+                }
+
+                const TextFormatFlags tfL = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+                const TextFormatFlags tfR = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+                TextRenderer.DrawText(g, Title, host.fUi, new Rectangle(34, 0, Width - 156, Height), pal.Text, tfL);
+                Color stCol = Connected ? pal.Green : (Saved ? pal.Text : pal.Muted);
+                TextRenderer.DrawText(g, Status, host.fSmall, new Rectangle(Width - 120, 0, 110, Height), stCol, tfR);
+            }
+        }
+
         sealed class AppAudioEntry
         {
             public string Name;
@@ -604,13 +833,15 @@ namespace PegboardNotch
             public readonly List<ISimpleAudioVolume> Vols = new List<ISimpleAudioVolume>();
         }
 
-        Panel pnlControlView, pnlMixerView, pnlMixerList, pnlWifiCard, pnlBtCard, pnlQuickCard;
+        Panel pnlControlView, pnlMixerView, pnlMixerList, pnlWifiView, pnlWifiList, pnlBtView, pnlBtList, pnlWifiCard, pnlBtCard, pnlQuickCard;
+        Label lblWifiStatus, lblBtStatus;
+        ToggleSwitch tglWifi, tglBt;
         Button btnCtrlTimer;
         Button[] quickJumpBtns;
         FlatSlider sldBri, sldVol;
         string ctrlWifiSub = "Memeriksa...", ctrlBtSub = "Siap · Klik atur";
         int curBriPct = 50;
-        bool wlanBusy;
+        bool wlanBusy, wifiScanBusy, btScanBusy;
         readonly List<AppAudioEntry> activeAudioApps = new List<AppAudioEntry>();
 
         Label lblHero, lblHeroSub, lblOffStatus, lblCustomUnit;
@@ -850,18 +1081,22 @@ namespace PegboardNotch
         {
             pnlControlView = new Panel { Bounds = new Rectangle(0, 0, 396, 290), Tag = "content" };
             pnlMixerView = new Panel { Bounds = new Rectangle(0, 0, 396, 290), Tag = "content", Visible = false };
+            pnlWifiView = new Panel { Bounds = new Rectangle(0, 0, 396, 290), Tag = "content", Visible = false };
+            pnlBtView = new Panel { Bounds = new Rectangle(0, 0, 396, 290), Tag = "content", Visible = false };
             p.Controls.Add(pnlControlView);
             p.Controls.Add(pnlMixerView);
+            p.Controls.Add(pnlWifiView);
+            p.Controls.Add(pnlBtView);
 
             // Row 1: Wi-Fi & Bluetooth Bento Cards
             pnlWifiCard = new Panel { Bounds = new Rectangle(8, 8, 186, 52), Cursor = Cursors.Hand };
             pnlWifiCard.Paint += (s, e) => DrawStatusCard(e.Graphics, pnlWifiCard, true, "Wi-Fi", ctrlWifiSub);
-            pnlWifiCard.Click += (s, e) => OpenUri("ms-settings:network-wifi");
+            pnlWifiCard.Click += (s, e) => ShowCtrlSubView("wifi");
             pnlControlView.Controls.Add(pnlWifiCard);
 
             pnlBtCard = new Panel { Bounds = new Rectangle(202, 8, 186, 52), Cursor = Cursors.Hand };
             pnlBtCard.Paint += (s, e) => DrawStatusCard(e.Graphics, pnlBtCard, false, "Bluetooth", ctrlBtSub);
-            pnlBtCard.Click += (s, e) => OpenUri("ms-settings:bluetooth");
+            pnlBtCard.Click += (s, e) => ShowCtrlSubView("bt");
             pnlControlView.Controls.Add(pnlBtCard);
 
             // Row 2: Power Bento Card + Media Bento Card
@@ -902,7 +1137,7 @@ namespace PegboardNotch
             var mixTip = new ToolTip { InitialDelay = 200 };
             mixTip.SetToolTip(btnMix, "Volume per Aplikasi");
             btnMix.Paint += (s, e) => DrawMixerBtnIcon(e.Graphics, (Button)s);
-            btnMix.Click += (s, e) => ShowMixerView(true);
+            btnMix.Click += (s, e) => ShowCtrlSubView("mixer");
 
             // Row 4: Quick Overview & Badge Shortcuts Bento Card
             pnlQuickCard = new Panel { Bounds = new Rectangle(8, 206, 380, 76), Cursor = Cursors.Hand };
@@ -925,15 +1160,64 @@ namespace PegboardNotch
             }
 
             // Per-App Volume Mixer sub-view
-            var bBack = Btn(pnlMixerView, "← Kontrol", 8, 8, 88, 28, "");
-            bBack.Click += (s, e) => ShowMixerView(false);
-            Lbl(pnlMixerView, "Volume per Aplikasi", 104, 12, 184, 20, fUi, "text");
+            var bBack = Btn(pnlMixerView, "", 8, 8, 30, 28, "");
+            bBack.Paint += (s, e) => DrawNavBtnIcon(e.Graphics, (Button)s, true);
+            bBack.Click += (s, e) => ShowCtrlSubView("");
+            Lbl(pnlMixerView, "Volume per Aplikasi", 46, 12, 230, 20, fTitle, "text");
             var bRef = Btn(pnlMixerView, "Segarkan", 296, 8, 92, 28, "");
             bRef.Click += (s, e) => PopulateMixerApps(false);
 
             pnlMixerList = new Panel { Bounds = new Rectangle(8, 42, 380, 240), AutoScroll = true, Tag = "lcd" };
             pnlMixerList.Paint += PaintCardBorder;
             pnlMixerView.Controls.Add(pnlMixerList);
+
+            // Wi-Fi sub-view
+            var wBack = Btn(pnlWifiView, "", 8, 8, 30, 28, "");
+            wBack.Paint += (s, e) => DrawNavBtnIcon(e.Graphics, (Button)s, true);
+            wBack.Click += (s, e) => ShowCtrlSubView("");
+            Lbl(pnlWifiView, "Wi-Fi", 46, 12, 84, 20, fTitle, "text");
+            lblWifiStatus = Lbl(pnlWifiView, "", 132, 14, 168, 18, fSmall, "muted");
+            lblWifiStatus.TextAlign = ContentAlignment.MiddleRight;
+            var wRef = Btn(pnlWifiView, "", 308, 8, 30, 28, "");
+            wRef.Paint += (s, e) => DrawNavBtnIcon(e.Graphics, (Button)s, false);
+            wRef.Click += (s, e) => RefreshWifiViewAsync();
+            tglWifi = new ToggleSwitch(this) { Bounds = new Rectangle(344, 10, 44, 24), Checked = true };
+            tglWifi.Toggled = on => OnToggleRadio(true, on);
+            pnlWifiView.Controls.Add(tglWifi);
+
+            pnlWifiList = new Panel { Bounds = new Rectangle(8, 42, 380, 208), AutoScroll = true, Tag = "lcd" };
+            pnlWifiList.Paint += PaintCardBorder;
+            pnlWifiView.Controls.Add(pnlWifiList);
+
+            var wSet = Btn(pnlWifiView, "Pengaturan Wi-Fi ↗", 8, 256, 154, 27, "");
+            wSet.Font = fSmall;
+            wSet.Click += (s, e) => OpenUri("ms-settings:network-wifi");
+            var wHint = Lbl(pnlWifiView, "Klik jaringan untuk sambung/putus", 168, 261, 220, 18, fSmall, "muted");
+            wHint.TextAlign = ContentAlignment.MiddleRight;
+
+            // Bluetooth sub-view
+            var btBack = Btn(pnlBtView, "", 8, 8, 30, 28, "");
+            btBack.Paint += (s, e) => DrawNavBtnIcon(e.Graphics, (Button)s, true);
+            btBack.Click += (s, e) => ShowCtrlSubView("");
+            Lbl(pnlBtView, "Bluetooth", 46, 12, 96, 20, fTitle, "text");
+            lblBtStatus = Lbl(pnlBtView, "", 144, 14, 156, 18, fSmall, "muted");
+            lblBtStatus.TextAlign = ContentAlignment.MiddleRight;
+            var btRef = Btn(pnlBtView, "", 308, 8, 30, 28, "");
+            btRef.Paint += (s, e) => DrawNavBtnIcon(e.Graphics, (Button)s, false);
+            btRef.Click += (s, e) => RefreshBtViewAsync();
+            tglBt = new ToggleSwitch(this) { Bounds = new Rectangle(344, 10, 44, 24), Checked = true };
+            tglBt.Toggled = on => OnToggleRadio(false, on);
+            pnlBtView.Controls.Add(tglBt);
+
+            pnlBtList = new Panel { Bounds = new Rectangle(8, 42, 380, 208), AutoScroll = true, Tag = "lcd" };
+            pnlBtList.Paint += PaintCardBorder;
+            pnlBtView.Controls.Add(pnlBtList);
+
+            var btSet = Btn(pnlBtView, "Pengaturan Bluetooth ↗", 8, 256, 170, 27, "");
+            btSet.Font = fSmall;
+            btSet.Click += (s, e) => OpenUri("ms-settings:bluetooth");
+            var btHint = Lbl(pnlBtView, "Klik perangkat untuk sambung/putus", 180, 261, 208, 18, fSmall, "muted");
+            btHint.TextAlign = ContentAlignment.MiddleRight;
         }
 
         void BuildOffPage(Panel p)
@@ -2761,7 +3045,11 @@ namespace PegboardNotch
             using (var bg = new SolidBrush(pal.Inset)) g.FillRectangle(bg, 0, 0, card.Width, card.Height);
             using (var bd = new Pen(pal.Border)) g.DrawRectangle(bd, 0, 0, card.Width - 1, card.Height - 1);
 
-            bool active = isWifi ? (!sub.StartsWith("Offline", StringComparison.OrdinalIgnoreCase)) : (!sub.StartsWith("Siap", StringComparison.OrdinalIgnoreCase));
+            bool active = !sub.StartsWith("Offline", StringComparison.OrdinalIgnoreCase)
+                && !sub.StartsWith("Nonaktif", StringComparison.OrdinalIgnoreCase)
+                && !sub.StartsWith("Siap", StringComparison.OrdinalIgnoreCase)
+                && !sub.StartsWith("Aktif · Pilih", StringComparison.OrdinalIgnoreCase)
+                && !sub.StartsWith("Memeriksa", StringComparison.OrdinalIgnoreCase);
             var badge = new Rectangle(10, 12, 28, 28);
             using (var bb = new SolidBrush(active ? pal.Accent : pal.Btn)) g.FillRectangle(bb, badge);
             using (var bp = new Pen(pal.BorderDark)) g.DrawRectangle(bp, badge);
@@ -2809,6 +3097,24 @@ namespace PegboardNotch
                 {
                     g.FillPolygon(br, new[] { new Point(cx - 5, cy - 5), new Point(cx + 3, cy), new Point(cx - 5, cy + 5) });
                     g.DrawLine(pen, cx + 5, cy - 5, cx + 5, cy + 5);
+                }
+            }
+        }
+
+        static void DrawNavBtnIcon(Graphics g, Button b, bool isBack)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int cx = b.Width / 2, cy = b.Height / 2;
+            using (var pen = new Pen(b.ForeColor, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                if (isBack)
+                {
+                    g.DrawLines(pen, new[] { new Point(cx + 2, cy - 5), new Point(cx - 3, cy), new Point(cx + 2, cy + 5) });
+                }
+                else
+                {
+                    g.DrawArc(pen, cx - 5, cy - 5, 10, 10, -45, 285);
+                    g.DrawLines(pen, new[] { new Point(cx + 1, cy - 5), new Point(cx + 5, cy - 5), new Point(cx + 5, cy - 1) });
                 }
             }
         }
@@ -2883,7 +3189,7 @@ namespace PegboardNotch
 
         void RefreshControlPage()
         {
-            if (pnlMixerView != null && pnlMixerView.Visible) ShowMixerView(false);
+            if (pnlControlView != null && !pnlControlView.Visible) ShowCtrlSubView("");
             if (lastAudioPct < 0 && shotArgs == null) InitAudioWatcher();
             if (sldVol != null && lastAudioPct >= 0) { sldVol.Value = lastAudioPct; sldVol.Muted = lastAudioMute; sldVol.Invalidate(); }
             if (shotArgs == null)
@@ -2901,41 +3207,67 @@ namespace PegboardNotch
             if (quickJumpBtns != null) foreach (var qb in quickJumpBtns) qb.Invalidate();
         }
 
+        static string RunNetsh(string args, int timeoutMs)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("netsh", args) { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true };
+                using (var p = Process.Start(psi))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(timeoutMs);
+                    return output ?? "";
+                }
+            }
+            catch { return ""; }
+        }
+
         void RefreshWifiBtCardsAsync()
         {
             if (wlanBusy) return;
             wlanBusy = true;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                string wifi = "Offline";
-                string bt = "Siap · Klik atur";
-                try
+                bool wOn = GetRadioOn(RadioKind.WiFi, true);
+                bool bOn = GetRadioOn(RadioKind.Bluetooth, true);
+                string wifi = wOn ? "Aktif · Pilih jaringan" : "Nonaktif";
+                string bt = bOn ? "Aktif · Pilih perangkat" : "Nonaktif";
+                if (wOn)
                 {
-                    var psi = new ProcessStartInfo("netsh", "wlan show interfaces") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true };
-                    using (var p = Process.Start(psi))
+                    string parsed = Core.ParseWlanStatus(RunNetsh("wlan show interfaces", 1500));
+                    if (parsed.Length > 0) wifi = parsed;
+                    else
                     {
-                        string output = p.StandardOutput.ReadToEnd();
-                        p.WaitForExit(1500);
-                        string parsed = Core.ParseWlanStatus(output);
-                        if (parsed.Length > 0) wifi = parsed;
-                        else
+                        try
                         {
                             bool anyUp = NetworkInterface.GetAllNetworkInterfaces().Any(ni => ni.OperationalStatus == OperationalStatus.Up && ni.NetworkInterfaceType != NetworkInterfaceType.Loopback && ni.NetworkInterfaceType != NetworkInterfaceType.Tunnel);
                             if (anyUp) wifi = "Ethernet · Aktif";
                         }
+                        catch { }
                     }
                 }
-                catch { }
-                try
+                else
                 {
-                    var curBt = ScanConnectedBluetooth();
-                    foreach (var kv in curBt)
+                    try
                     {
-                        bt = kv.Value >= 0 ? (kv.Key + " · " + kv.Value + "%") : (kv.Key + " · Aktif");
-                        break;
+                        bool anyUp = NetworkInterface.GetAllNetworkInterfaces().Any(ni => ni.OperationalStatus == OperationalStatus.Up && ni.NetworkInterfaceType != NetworkInterfaceType.Loopback && ni.NetworkInterfaceType != NetworkInterfaceType.Tunnel);
+                        if (anyUp) wifi = "Ethernet · Aktif";
                     }
+                    catch { }
                 }
-                catch { }
+                if (bOn)
+                {
+                    try
+                    {
+                        var curBt = ScanConnectedBluetooth();
+                        foreach (var kv in curBt)
+                        {
+                            bt = kv.Value >= 0 ? (kv.Key + " · " + kv.Value + "%") : (kv.Key + " · Aktif");
+                            break;
+                        }
+                    }
+                    catch { }
+                }
                 wlanBusy = false;
                 if (IsHandleCreated && !IsDisposed)
                     BeginInvoke((Action)(() =>
@@ -3022,12 +3354,262 @@ namespace PegboardNotch
             return names;
         }
 
-        void ShowMixerView(bool show)
+        void ShowCtrlSubView(string mode)
         {
-            pnlControlView.Visible = !show;
-            pnlMixerView.Visible = show;
-            if (show) PopulateMixerApps(false);
+            pnlControlView.Visible = mode == "";
+            pnlMixerView.Visible = mode == "mixer";
+            pnlWifiView.Visible = mode == "wifi";
+            pnlBtView.Visible = mode == "bt";
+            if (mode == "mixer") PopulateMixerApps(false);
             else ClearMixerComObjects();
+            if (mode == "wifi" && shotArgs == null) RefreshWifiViewAsync();
+            if (mode == "bt" && shotArgs == null) RefreshBtViewAsync();
+        }
+
+        void RenderRadioOffState(Panel list, bool isWifi)
+        {
+            var badge = new Panel { Bounds = new Rectangle(170, 26, 40, 40), BackColor = pal.Btn };
+            badge.Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var bp = new Pen(pal.BorderDark)) e.Graphics.DrawRectangle(bp, 0, 0, 39, 39);
+                int cx = 20, cy = 20;
+                using (var ip = new Pen(pal.Muted, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    if (isWifi)
+                    {
+                        e.Graphics.DrawArc(ip, cx - 9, cy - 6, 18, 18, -135, 90);
+                        e.Graphics.DrawArc(ip, cx - 5, cy - 2, 10, 10, -135, 90);
+                        using (var db = new SolidBrush(pal.Muted)) e.Graphics.FillEllipse(db, cx - 2f, cy + 4f, 4f, 4f);
+                    }
+                    else
+                    {
+                        e.Graphics.DrawLines(ip, new[] { new Point(cx - 4, cy - 4), new Point(cx + 4, cy + 4), new Point(cx, cy + 8), new Point(cx, cy - 8), new Point(cx + 4, cy - 4), new Point(cx - 4, cy + 4) });
+                    }
+                }
+            };
+            list.Controls.Add(badge);
+
+            var lTitle = Lbl(list, isWifi ? "Wi-Fi Nonaktif" : "Bluetooth Nonaktif", 20, 76, 340, 22, fTitle, "text");
+            lTitle.TextAlign = ContentAlignment.MiddleCenter;
+            Style(lTitle);
+
+            var lSub = Lbl(list, isWifi ? "Nyalakan Wi-Fi untuk melihat jaringan sekitar." : "Nyalakan Bluetooth untuk menyambungkan perangkat.", 20, 100, 340, 18, fSmall, "muted");
+            lSub.TextAlign = ContentAlignment.MiddleCenter;
+            Style(lSub);
+
+            var cta = Btn(list, isWifi ? "Nyalakan Wi-Fi" : "Nyalakan Bluetooth", 112, 130, 156, 32, "accent");
+            Style(cta);
+            cta.Click += (s, e) => OnToggleRadio(isWifi, true);
+        }
+
+        void OnToggleRadio(bool isWifi, bool targetOn)
+        {
+            var tgl = isWifi ? tglWifi : tglBt;
+            var lbl = isWifi ? lblWifiStatus : lblBtStatus;
+            tgl.Checked = targetOn;
+            tgl.Busy = true;
+            tgl.Invalidate();
+            lbl.Text = targetOn ? "Menyalakan..." : "Mematikan...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool ok = SetRadioOn(isWifi ? RadioKind.WiFi : RadioKind.Bluetooth, targetOn);
+                Thread.Sleep(550);
+                bool actual = GetRadioOn(isWifi ? RadioKind.WiFi : RadioKind.Bluetooth, ok ? targetOn : !targetOn);
+                if (IsHandleCreated && !IsDisposed)
+                    BeginInvoke((Action)(() =>
+                    {
+                        tgl.Busy = false;
+                        tgl.Checked = actual;
+                        tgl.Invalidate();
+                        if (!ok && actual != targetOn)
+                            OpenUri(isWifi ? "ms-settings:network-wifi" : "ms-settings:bluetooth");
+                        if (isWifi) RefreshWifiViewAsync();
+                        else RefreshBtViewAsync();
+                        RefreshWifiBtCardsAsync();
+                    }));
+            });
+        }
+
+        void RefreshWifiViewAsync()
+        {
+            if (wifiScanBusy) return;
+            wifiScanBusy = true;
+            lblWifiStatus.Text = "Memindai...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool on = GetRadioOn(RadioKind.WiFi, true);
+                List<WifiNetItem> items = new List<WifiNetItem>();
+                if (on)
+                {
+                    string connSsid; int connSig;
+                    Core.ParseWlanInterface(RunNetsh("wlan show interfaces", 1500), out connSsid, out connSig);
+                    var saved = Core.ParseWlanProfiles(RunNetsh("wlan show profiles", 1500));
+                    items = Core.ParseWlanNetworks(RunNetsh("wlan show networks mode=bssid", 2200), connSsid, connSig, saved);
+                }
+                wifiScanBusy = false;
+                if (IsHandleCreated && !IsDisposed)
+                    BeginInvoke((Action)(() => PopulateWifiUI(on, items)));
+            });
+        }
+
+        void PopulateWifiUI(bool radioOn, List<WifiNetItem> items)
+        {
+            tglWifi.Checked = radioOn;
+            tglWifi.Invalidate();
+            pnlWifiList.SuspendLayout();
+            pnlWifiList.Controls.Clear();
+            if (!radioOn)
+            {
+                lblWifiStatus.Text = "Nonaktif";
+                RenderRadioOffState(pnlWifiList, true);
+            }
+            else if (items == null || items.Count == 0)
+            {
+                lblWifiStatus.Text = "0 jaringan";
+                var empty = Lbl(pnlWifiList, "Tidak ada jaringan ditemukan.", 20, 88, 340, 24, fUiReg, "muted");
+                empty.TextAlign = ContentAlignment.MiddleCenter;
+                Style(empty);
+            }
+            else
+            {
+                lblWifiStatus.Text = items.Count + " jaringan";
+                int rw = items.Count > 4 ? 348 : 366;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var it = items[i];
+                    string st = it.Connected ? ("Terhubung · " + it.Signal + "%")
+                        : (it.Saved ? ("Tersimpan · " + it.Signal + "%")
+                        : ((it.Secured ? "Terkunci · " : "Terbuka · ") + it.Signal + "%"));
+                    var row = new NetBtRow(this)
+                    {
+                        Bounds = new Rectangle(6, 6 + i * 42, rw, 38),
+                        IsWifi = true,
+                        Title = it.Ssid,
+                        Status = st,
+                        Connected = it.Connected,
+                        Saved = it.Saved,
+                        Signal = it.Signal
+                    };
+                    row.Clicked = () => OnWifiRowClick(it);
+                    pnlWifiList.Controls.Add(row);
+                }
+            }
+            pnlWifiList.ResumeLayout();
+        }
+
+        void OnWifiRowClick(WifiNetItem item)
+        {
+            if (item.Connected)
+            {
+                lblWifiStatus.Text = "Memutus...";
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    RunNetsh("wlan disconnect", 1800);
+                    Thread.Sleep(600);
+                    if (IsHandleCreated && !IsDisposed)
+                        BeginInvoke((Action)(() => { RefreshWifiViewAsync(); RefreshWifiBtCardsAsync(); }));
+                });
+            }
+            else if (item.Saved)
+            {
+                string safe = (item.Ssid ?? "").Replace("\"", "");
+                if (safe.Length == 0) return;
+                lblWifiStatus.Text = "Menyambungkan...";
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    RunNetsh("wlan connect name=\"" + safe + "\"", 2500);
+                    Thread.Sleep(1300);
+                    if (IsHandleCreated && !IsDisposed)
+                        BeginInvoke((Action)(() => { RefreshWifiViewAsync(); RefreshWifiBtCardsAsync(); }));
+                });
+            }
+            else
+            {
+                if (!pinned) Collapse();
+                OpenUri("ms-availablenetworks:");
+            }
+        }
+
+        void RefreshBtViewAsync()
+        {
+            if (btScanBusy) return;
+            btScanBusy = true;
+            lblBtStatus.Text = "Memeriksa...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool on = GetRadioOn(RadioKind.Bluetooth, true);
+                List<BtDevItem> items = on ? ScanAllBluetooth() : new List<BtDevItem>();
+                btScanBusy = false;
+                if (IsHandleCreated && !IsDisposed)
+                    BeginInvoke((Action)(() => PopulateBtUI(on, items)));
+            });
+        }
+
+        void PopulateBtUI(bool radioOn, List<BtDevItem> items)
+        {
+            tglBt.Checked = radioOn;
+            tglBt.Invalidate();
+            pnlBtList.SuspendLayout();
+            pnlBtList.Controls.Clear();
+            if (!radioOn)
+            {
+                lblBtStatus.Text = "Nonaktif";
+                RenderRadioOffState(pnlBtList, false);
+            }
+            else if (items == null || items.Count == 0)
+            {
+                lblBtStatus.Text = "0 perangkat";
+                var empty = Lbl(pnlBtList, "Belum ada perangkat Bluetooth tersimpan.", 20, 88, 340, 24, fUiReg, "muted");
+                empty.TextAlign = ContentAlignment.MiddleCenter;
+                Style(empty);
+            }
+            else
+            {
+                int connCnt = items.Count(x => x.Connected);
+                lblBtStatus.Text = connCnt > 0 ? (connCnt + " aktif · " + items.Count + " tersimpan") : (items.Count + " tersimpan");
+                int rw = items.Count > 4 ? 348 : 366;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var it = items[i];
+                    string st = it.Connected ? (it.Battery >= 0 ? ("Terhubung · " + it.Battery + "%") : "Terhubung") : "Tersimpan";
+                    var row = new NetBtRow(this)
+                    {
+                        Bounds = new Rectangle(6, 6 + i * 42, rw, 38),
+                        IsWifi = false,
+                        Title = it.Name,
+                        Status = st,
+                        Connected = it.Connected
+                    };
+                    row.Clicked = () => OnBtRowClick(it);
+                    pnlBtList.Controls.Add(row);
+                }
+            }
+            pnlBtList.ResumeLayout();
+        }
+
+        void OnBtRowClick(BtDevItem item)
+        {
+            bool wantConnect = !item.Connected;
+            lblBtStatus.Text = wantConnect ? "Menyambungkan..." : "Memutus...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool ok = ToggleBtAudioServices(item.Mac, wantConnect);
+                if (ok) Thread.Sleep(900);
+                var after = ScanConnectedBluetooth();
+                bool nowConn = after.ContainsKey(item.Name);
+                if (IsHandleCreated && !IsDisposed)
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (!ok || nowConn != wantConnect)
+                        {
+                            if (!pinned) Collapse();
+                            OpenUri("ms-settings:bluetooth");
+                        }
+                        RefreshBtViewAsync();
+                        RefreshWifiBtCardsAsync();
+                    }));
+            });
         }
 
         void PopulateMixerApps(bool sampleMode)
@@ -3180,7 +3762,138 @@ namespace PegboardNotch
             };
             foreach (var ig in ignore)
                 if (n.StartsWith(ig, StringComparison.OrdinalIgnoreCase)) return "";
+            if (n.EndsWith("_ble", StringComparison.OrdinalIgnoreCase)) return "";
             return n;
+        }
+
+        static T WaitWinRt<T>(Windows.Foundation.IAsyncOperation<T> op, int maxMs)
+        {
+            int loops = Math.Max(1, maxMs / 40);
+            for (int i = 0; i < loops && op.Status == Windows.Foundation.AsyncStatus.Started; i++) Thread.Sleep(40);
+            return op.Status == Windows.Foundation.AsyncStatus.Completed ? op.GetResults() : default(T);
+        }
+
+        static bool GetRadioOn(RadioKind kind, bool fallback)
+        {
+            try
+            {
+                var list = WaitWinRt(Radio.GetRadiosAsync(), 2000);
+                if (list != null)
+                    foreach (var r in list)
+                        if (r.Kind == kind) return r.State == RadioState.On;
+            }
+            catch { }
+            return fallback;
+        }
+
+        static bool SetRadioOn(RadioKind kind, bool turnOn)
+        {
+            try
+            {
+                WaitWinRt(Radio.RequestAccessAsync(), 2000);
+                var list = WaitWinRt(Radio.GetRadiosAsync(), 2000);
+                if (list != null)
+                {
+                    bool ok = false;
+                    foreach (var r in list)
+                    {
+                        if (r.Kind == kind)
+                        {
+                            var st = WaitWinRt(r.SetStateAsync(turnOn ? RadioState.On : RadioState.Off), 3500);
+                            if (st == RadioAccessStatus.Allowed) ok = true;
+                        }
+                    }
+                    if (ok) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        static List<BtDevItem> ScanAllBluetooth()
+        {
+            var connected = ScanConnectedBluetooth();
+            var byName = new Dictionary<string, BtDevItem>(StringComparer.OrdinalIgnoreCase);
+            byte[] buf = new byte[512];
+            var sb = new StringBuilder(260);
+            foreach (string en in new[] { "BTHENUM", "BTHLE" })
+            {
+                IntPtr h = SetupDiGetClassDevs(IntPtr.Zero, en, IntPtr.Zero, 0x04); // DIGCF_ALLCLASSES (all paired)
+                if (h == IntPtr.Zero || h == new IntPtr(-1)) continue;
+                try
+                {
+                    var di = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA)) };
+                    for (uint i = 0; SetupDiEnumDeviceInfo(h, i, ref di); i++)
+                    {
+                        int reqId;
+                        sb.Length = 0;
+                        if (!SetupDiGetDeviceInstanceId(h, ref di, sb, sb.Capacity, out reqId)) continue;
+                        string instId = sb.ToString();
+                        int devIdx = instId.IndexOf("DEV_", StringComparison.OrdinalIgnoreCase);
+                        if (devIdx < 0) continue;
+                        ulong mac = 0;
+                        if (devIdx + 16 <= instId.Length)
+                            ulong.TryParse(instId.Substring(devIdx + 4, 12), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out mac);
+
+                        uint regType, req;
+                        string rawName = "";
+                        if (SetupDiGetDeviceRegistryProperty(h, ref di, 0x0C, out regType, buf, (uint)buf.Length, out req) && req > 2)
+                            rawName = Encoding.Unicode.GetString(buf, 0, (int)req - 2).TrimEnd('\0');
+                        else if (SetupDiGetDeviceRegistryProperty(h, ref di, 0x00, out regType, buf, (uint)buf.Length, out req) && req > 2)
+                            rawName = Encoding.Unicode.GetString(buf, 0, (int)req - 2).TrimEnd('\0');
+
+                        string name = CleanBtDeviceName(rawName);
+                        if (name.Length == 0) continue;
+
+                        BtDevItem item;
+                        if (!byName.TryGetValue(name, out item))
+                        {
+                            int bat;
+                            bool isConn = connected.TryGetValue(name, out bat);
+                            item = new BtDevItem { Name = name, Mac = en == "BTHENUM" ? mac : 0UL, Connected = isConn, Battery = isConn ? bat : -1 };
+                            byName[name] = item;
+                        }
+                        else if (item.Mac == 0 && en == "BTHENUM" && mac != 0)
+                        {
+                            item.Mac = mac;
+                        }
+                    }
+                }
+                finally { SetupDiDestroyDeviceInfoList(h); }
+            }
+            foreach (var kv in connected)
+            {
+                if (!byName.ContainsKey(kv.Key))
+                    byName[kv.Key] = new BtDevItem { Name = kv.Key, Connected = true, Battery = kv.Value };
+            }
+            return byName.Values
+                .OrderByDescending(x => x.Connected)
+                .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        // shortcut: bthprops BluetoothSetServiceState handles classic audio (A2DP/HFP); BLE-only peripherals fall back to ms-settings:bluetooth.
+        static bool ToggleBtAudioServices(ulong mac, bool enable)
+        {
+            if (mac == 0) return false;
+            var bdi = new BLUETOOTH_DEVICE_INFO { dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO)), Address = mac };
+            Guid[] svcs =
+            {
+                new Guid("0000110B-0000-1000-8000-00805F9B34FB"), // AudioSink (A2DP)
+                new Guid("0000111E-0000-1000-8000-00805F9B34FB")  // HandsFree (HFP)
+            };
+            bool anyOk = false;
+            for (int i = 0; i < svcs.Length; i++)
+            {
+                Guid g = svcs[i];
+                try
+                {
+                    if (BluetoothSetServiceState(IntPtr.Zero, ref bdi, ref g, enable ? 1u : 0u) == 0)
+                        anyOk = true;
+                }
+                catch { }
+            }
+            return anyOk;
         }
 
         static Dictionary<string, int> ScanConnectedBluetooth()
@@ -3365,8 +4078,12 @@ namespace PegboardNotch
                 if (view == "compact-timer-only") { state.Tasks.Clear(); state.Files.Clear(); state.ShowNetSpeed = false; shutdownAt = DateTime.Now.AddMinutes(44).AddSeconds(59); view = "compact"; }
                 if (view == "compact-net") { netDown = 1480000; netUp = 94208; state.ShowNetSpeed = true; view = "compact"; }
                 if (view == "compact-island") { state.FloatingIsland = true; netDown = 840000; netUp = 32768; view = "compact"; }
-                bool openMixer = view == "mixer";
-                if (openMixer) view = "kontrol";
+                string ctrlSub = "";
+                if (view == "mixer" || view == "wifi" || view == "wifi-off" || view == "bt" || view == "bt-off")
+                {
+                    ctrlSub = view;
+                    view = "kontrol";
+                }
                 int idx = Array.IndexOf(new[] { "kontrol", "matikan", "tugas", "catatan", "file", "clip", "ss" }, view);
                 if (idx >= 0) Expand(idx);
                 else if (view == "line") SetSlimLine();
@@ -3382,7 +4099,31 @@ namespace PegboardNotch
                     sldVol.Value = 74;
                     pnlWifiCard.Invalidate();
                     pnlBtCard.Invalidate();
-                    if (openMixer) { pnlControlView.Visible = false; pnlMixerView.Visible = true; PopulateMixerApps(true); }
+                    if (ctrlSub == "mixer") { ShowCtrlSubView("mixer"); PopulateMixerApps(true); }
+                    else if (ctrlSub == "wifi")
+                    {
+                        ShowCtrlSubView("wifi");
+                        PopulateWifiUI(true, new List<WifiNetItem>
+                        {
+                            new WifiNetItem { Ssid = "Studio 5G", Signal = 88, Secured = true, Saved = true, Connected = true },
+                            new WifiNetItem { Ssid = "KopiKenangan_Free", Signal = 74, Secured = false, Saved = true },
+                            new WifiNetItem { Ssid = "Rumah Lt 2", Signal = 61, Secured = true },
+                            new WifiNetItem { Ssid = "Tetangga_5G", Signal = 38, Secured = true }
+                        });
+                    }
+                    else if (ctrlSub == "wifi-off") { ShowCtrlSubView("wifi"); PopulateWifiUI(false, null); }
+                    else if (ctrlSub == "bt")
+                    {
+                        ShowCtrlSubView("bt");
+                        PopulateBtUI(true, new List<BtDevItem>
+                        {
+                            new BtDevItem { Name = "AirPods Hafiz", Connected = true, Battery = 85 },
+                            new BtDevItem { Name = "Moondrop Space Travel" },
+                            new BtDevItem { Name = "SOUNDPEATS Clear" },
+                            new BtDevItem { Name = "Wireless Controller" }
+                        });
+                    }
+                    else if (ctrlSub == "bt-off") { ShowCtrlSubView("bt"); PopulateBtUI(false, null); }
                 }
                 if (idx == OffTab) OffStatus(shutdownAt > DateTime.Now ? "Timer jalan! Laptop mati jam " + shutdownAt.ToString("HH:mm") + " (30 menit lagi)." : lblOffStatus.Text, false);
                 if (idx == SsTab)
@@ -3499,6 +4240,12 @@ namespace PegboardNotch
                 check(Core.FormatSpeed(0) == "0K" && Core.FormatSpeed(500) == "1K" && Core.FormatSpeed(49152) == "48K" && Core.FormatSpeed(1572864) == "1.5M", "format kecepatan internet");
                 check(NotchForm.CleanBtDeviceName("AirPods Hafiz Hands-Free AG") == "AirPods Hafiz" && NotchForm.CleanBtDeviceName("Generic Attribute Profile") == "", "filter nama bluetooth");
                 check(Core.ParseWlanStatus("    State : connected\r\n    SSID : Rasya fadilah\r\n    Signal : 73%") == "Rasya fadilah · 73%" && Core.ParseWlanStatus("State : disconnected") == "", "parse status wifi");
+                var profs = Core.ParseWlanProfiles("User profiles\r\n    All User Profile     : Studio 5G\r\n    All User Profile     : Kampus_WiFi\r\n");
+                check(profs.Contains("Studio 5G") && profs.Contains("Kampus_WiFi") && profs.Count == 2, "parse profil wifi");
+                var nets = Core.ParseWlanNetworks(
+                    "SSID 1 : Tetangga\r\n    Authentication : WPA2-Personal\r\n    Signal : 95%\r\nSSID 2 : Kampus_WiFi\r\n    Authentication : Open\r\n    Signal : 50%\r\n    Signal : 68%\r\nSSID 3 : Studio 5G\r\n    Authentication : WPA2-Personal\r\n    Signal : 80%\r\n",
+                    "Studio 5G", 82, profs);
+                check(nets.Count == 3 && nets[0].Ssid == "Studio 5G" && nets[0].Connected && nets[1].Ssid == "Kampus_WiFi" && nets[1].Saved && !nets[1].Secured && nets[1].Signal == 68 && nets[2].Ssid == "Tetangga" && nets[2].Secured, "parse & urutkan daftar wifi");
                 check(!Throws(() => NotchForm.ProbeAudioSessionNames()), "enumerasi sesi audio per-app COM");
                 using (var iw = NotchForm.LoadShellIcon("doc.docx", false))
                 using (var ip = NotchForm.LoadShellIcon("file.pdf", false))
