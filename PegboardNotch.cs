@@ -1003,7 +1003,7 @@ namespace PegboardNotch
             }
         }
 
-        internal static void GetCompactParts(NotchState s, DateTime shutdownAt, DateTime now, out string timerText, out string taskText, out string fileText)
+        internal static void GetCompactParts(NotchState s, DateTime shutdownAt, DateTime now, out string timerText, out string taskText, out string suffixText)
         {
             if (shutdownAt > now)
             {
@@ -1013,9 +1013,11 @@ namespace PegboardNotch
             }
             else timerText = "";
 
-            var firstPending = s.Tasks.FirstOrDefault(t => !t.Done);
-            taskText = firstPending != null ? ("• " + firstPending.Text) : "";
-            fileText = s.Files.Count > 0 ? (s.Files.Count + " file") : "";
+            var pending = s.Tasks.Where(t => !t.Done).ToList();
+            taskText = pending.Count > 0 ? ("• " + pending[0].Text) : "";
+            string remPart = pending.Count > 1 ? (" (+" + (pending.Count - 1) + ")") : "";
+            string filePart = s.Files.Count > 0 ? (s.Files.Count + " file") : "";
+            suffixText = taskText != "" ? (remPart + (filePart != "" ? (" · " + filePart) : "")) : filePart;
         }
 
         int MeasureUi(string text, Font f)
@@ -1026,18 +1028,14 @@ namespace PegboardNotch
 
         int CalcCompactWidth()
         {
-            string timerText, taskText, fileText;
-            GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out fileText);
-            if (timerText == "" && taskText == "" && fileText == "")
+            string timerText, taskText, suffixText;
+            GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out suffixText);
+            if (timerText == "" && taskText == "" && suffixText == "")
                 return Math.Max(120, 46 + MeasureUi("Pegboard ▾", fUi) + 14);
 
             int w = 46;
-            if (timerText != "") w += MeasureUi(timerText, fUi) + (taskText != "" || fileText != "" ? 10 : 0);
-            if (taskText != "" || fileText != "")
-            {
-                string fs = (taskText != "" && fileText != "") ? (" · " + fileText) : fileText;
-                w += MeasureUi(taskText, fUi) + MeasureUi(fs, fUi);
-            }
+            if (timerText != "") w += MeasureUi(timerText, fUi) + (taskText != "" || suffixText != "" ? 10 : 0);
+            w += MeasureUi(taskText, fUi) + MeasureUi(suffixText, fUi);
             return Math.Max(120, Math.Min(MaxCompactW, w + 14));
         }
 
@@ -1240,11 +1238,11 @@ namespace PegboardNotch
             if (!expanded)
             {
                 DrawPet(g, 10, 4, 1.3f);
-                string timerText, taskText, fileText;
-                GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out fileText);
+                string timerText, taskText, suffixText;
+                GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out suffixText);
                 const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
 
-                if (timerText == "" && taskText == "" && fileText == "")
+                if (timerText == "" && taskText == "" && suffixText == "")
                 {
                     TextRenderer.DrawText(g, "Pegboard ▾", fUi, new Rectangle(46, 0, Width - 56, Height), pal.Text, flags);
                     return;
@@ -1261,22 +1259,21 @@ namespace PegboardNotch
 
                 int avail = Math.Max(0, Width - 12 - x);
                 if (avail <= 0) return;
-                if (taskText != "" && fileText != "")
+                if (taskText != "" && suffixText != "")
                 {
-                    string fs = " · " + fileText;
-                    int fw = MeasureUi(fs, fUi);
-                    int taskAvail = Math.Max(20, avail - fw);
+                    int sw = MeasureUi(suffixText, fUi);
+                    int taskAvail = Math.Max(20, avail - sw);
                     TextRenderer.DrawText(g, taskText, fUi, new Rectangle(x, 0, taskAvail, Height), pal.Text, flags | TextFormatFlags.EndEllipsis);
                     int drawnTaskW = Math.Min(MeasureUi(taskText, fUi), taskAvail);
-                    TextRenderer.DrawText(g, fs, fUi, new Rectangle(x + drawnTaskW, 0, fw + 4, Height), pal.Text, flags);
+                    TextRenderer.DrawText(g, suffixText, fUi, new Rectangle(x + drawnTaskW, 0, sw + 4, Height), pal.Text, flags);
                 }
                 else if (taskText != "")
                 {
                     TextRenderer.DrawText(g, taskText, fUi, new Rectangle(x, 0, avail, Height), pal.Text, flags | TextFormatFlags.EndEllipsis);
                 }
-                else if (fileText != "")
+                else if (suffixText != "")
                 {
-                    TextRenderer.DrawText(g, fileText, fUi, new Rectangle(x, 0, avail, Height), pal.Text, flags);
+                    TextRenderer.DrawText(g, suffixText, fUi, new Rectangle(x, 0, avail, Height), pal.Text, flags);
                 }
             }
             else
@@ -2066,7 +2063,12 @@ namespace PegboardNotch
                 cs.Files.Add(@"C:\x\a.txt");
                 cs.Files.Add(@"C:\x\b.txt");
                 NotchForm.GetCompactParts(cs, now.AddMinutes(44).AddSeconds(59), now, out cTimer, out cTask, out cFile);
-                check(cTimer == "⏳ 44:59" && cTask == "• Belajar besok" && cFile == "2 file", "compact timer tugas file");
+                check(cTimer == "⏳ 44:59" && cTask == "• Belajar besok" && cFile == " · 2 file", "compact 1 tugas + file");
+                cs.Tasks.Add(new TaskItem { Text = "Tugas 2" });
+                cs.Tasks.Add(new TaskItem { Text = "Tugas 3" });
+                cs.Tasks.Add(new TaskItem { Text = "Tugas 4" });
+                NotchForm.GetCompactParts(cs, DateTime.MinValue, now, out cTimer, out cTask, out cFile);
+                check(cTimer == "" && cTask == "• Belajar besok" && cFile == " (+3) · 2 file", "compact multi tugas + file");
                 using (var iw = NotchForm.LoadShellIcon("doc.docx", false))
                 using (var ip = NotchForm.LoadShellIcon("file.pdf", false))
                 using (var id = NotchForm.LoadShellIcon("folder", true))
