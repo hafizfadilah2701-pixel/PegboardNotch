@@ -448,12 +448,15 @@ namespace PegboardNotch
             btnCollapse.Click += (s, e) => Collapse();
 
             string[] names = { "Matikan", "Tugas", "Catatan", "Titip File" };
+            var tabTip = new ToolTip { InitialDelay = 250, ReshowDelay = 100 };
             tabBtns = new Button[4];
             pages = new Panel[5];
             for (int i = 0; i < 4; i++)
             {
                 int idx = i;
-                tabBtns[i] = Btn(this, names[i], 12 + i * 101, 52, 93, 30, "tab");
+                tabBtns[i] = Btn(this, "", 96 + i * 60, 52, 48, 28, "tab");
+                tabTip.SetToolTip(tabBtns[i], names[i]);
+                tabBtns[i].Paint += (s, e) => DrawTabIcon(e.Graphics, (Button)s, idx);
                 tabBtns[i].Click += (s, e) => SelectTab(idx);
                 chrome.Add(tabBtns[i]);
                 pages[i] = new Panel { Bounds = new Rectangle(12, 88, 396, 290), Tag = "content", Visible = false };
@@ -695,6 +698,47 @@ namespace PegboardNotch
 
             lblSsStatus = Lbl(p, SsDestHint(), 8, 262, 380, 52, fSmall, "muted");
             UpdateSsButtons();
+        }
+
+        static void DrawTabIcon(Graphics g, Button b, int idx)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int cx = b.Width / 2, cy = b.Height / 2;
+            using (var pen = new Pen(b.ForeColor, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                if (idx == 0) // Power / Matikan
+                {
+                    g.DrawArc(pen, cx - 6, cy - 5, 12, 12, -55, 290);
+                    g.DrawLine(pen, cx, cy - 7, cx, cy - 1);
+                }
+                else if (idx == 1) // Checklist / Tugas
+                {
+                    g.DrawLines(pen, new[] { new Point(cx - 7, cy - 3), new Point(cx - 5, cy - 1), new Point(cx - 2, cy - 5) });
+                    g.DrawLine(pen, cx + 1, cy - 3, cx + 7, cy - 3);
+                    g.DrawRectangle(pen, cx - 7, cy + 2, 4, 4);
+                    g.DrawLine(pen, cx + 1, cy + 4, cx + 7, cy + 4);
+                }
+                else if (idx == 2) // Note / Catatan
+                {
+                    g.DrawRectangle(pen, cx - 6, cy - 7, 12, 14);
+                    g.DrawLine(pen, cx - 3, cy - 3, cx + 3, cy - 3);
+                    g.DrawLine(pen, cx - 3, cy, cx + 3, cy);
+                    g.DrawLine(pen, cx - 3, cy + 3, cx + 1, cy + 3);
+                }
+                else // Folder / Titip File
+                {
+                    g.DrawLines(pen, new[]
+                    {
+                        new Point(cx - 7, cy + 6),
+                        new Point(cx - 7, cy - 6),
+                        new Point(cx - 2, cy - 6),
+                        new Point(cx, cy - 3),
+                        new Point(cx + 7, cy - 3),
+                        new Point(cx + 7, cy + 6),
+                        new Point(cx - 7, cy + 6)
+                    });
+                }
+            }
         }
 
         void EnterClicks(TextBox t, Button b)
