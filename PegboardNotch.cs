@@ -292,7 +292,7 @@ namespace PegboardNotch
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
         }
 
-        const int LineW = 116, LineH = 6, CompactW = 300, CompactH = 34, ExpandedW = 420, ExpandedH = 390;
+        const int LineW = 116, LineH = 6, CompactH = 34, MaxCompactW = 340, ExpandedW = 420, ExpandedH = 390;
 
         readonly string statePath;
         readonly bool noSave;
@@ -417,7 +417,7 @@ namespace PegboardNotch
             animTimer = new System.Windows.Forms.Timer { Interval = 16 };
             animTimer.Tick += OnAnimTick;
 
-            Size = new Size(CompactW, CompactH);
+            Size = new Size(CalcCompactWidth(), CompactH);
             ApplyShape();
 
             tick = new System.Windows.Forms.Timer { Interval = 1000 };
@@ -1003,6 +1003,55 @@ namespace PegboardNotch
             }
         }
 
+        internal static void GetCompactParts(NotchState s, DateTime shutdownAt, DateTime now, out string timerText, out string taskText, out string fileText)
+        {
+            if (shutdownAt > now)
+            {
+                var rem = shutdownAt - now;
+                string cd = rem.TotalHours >= 1 ? Core.FormatHms(rem) : string.Format("{0:00}:{1:00}", (int)rem.TotalMinutes, rem.Seconds);
+                timerText = "⏳ " + cd;
+            }
+            else timerText = "";
+
+            var firstPending = s.Tasks.FirstOrDefault(t => !t.Done);
+            taskText = firstPending != null ? ("• " + firstPending.Text) : "";
+            fileText = s.Files.Count > 0 ? (s.Files.Count + " file") : "";
+        }
+
+        int MeasureUi(string text, Font f)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            return TextRenderer.MeasureText(text, f, new Size(int.MaxValue, CompactH), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        }
+
+        int CalcCompactWidth()
+        {
+            string timerText, taskText, fileText;
+            GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out fileText);
+            if (timerText == "" && taskText == "" && fileText == "")
+                return Math.Max(120, 46 + MeasureUi("Pegboard ▾", fUi) + 14);
+
+            int w = 46;
+            if (timerText != "") w += MeasureUi(timerText, fUi) + (taskText != "" || fileText != "" ? 10 : 0);
+            if (taskText != "" || fileText != "")
+            {
+                string fs = (taskText != "" && fileText != "") ? (" · " + fileText) : fileText;
+                w += MeasureUi(taskText, fUi) + MeasureUi(fs, fUi);
+            }
+            return Math.Max(120, Math.Min(MaxCompactW, w + 14));
+        }
+
+        void SyncCompactSize()
+        {
+            if (expanded || slimLine || animTimer == null || animTimer.Enabled) return;
+            int w = CalcCompactWidth();
+            if (Width != w || Height != CompactH)
+            {
+                Size = new Size(w, CompactH);
+                ApplyShape();
+            }
+        }
+
         void Collapse()
         {
             expanded = false;
@@ -1012,7 +1061,7 @@ namespace PegboardNotch
             ssCurrent = null;
             if (picSsPreview != null && picSsPreview.Image != null) { var old = picSsPreview.Image; picSsPreview.Image = null; old.Dispose(); }
             foreach (Control c in Controls) c.Visible = false;
-            AnimateTo(CompactW, CompactH, null);
+            AnimateTo(CalcCompactWidth(), CompactH, null);
         }
 
         void SetSlimLine()
@@ -1191,14 +1240,44 @@ namespace PegboardNotch
             if (!expanded)
             {
                 DrawPet(g, 10, 4, 1.3f);
-                TextRenderer.DrawText(g, DateTime.Now.ToString("HH:mm"), fMono, new Point(48, 8), pal.Text);
-                var plate = new Rectangle(108, 6, 178, 22);
-                using (var pb = new SolidBrush(pal.Chassis)) g.FillRectangle(pb, plate);
-                using (var pp = new Pen(pal.Border)) g.DrawRectangle(pp, plate);
-                string txt; Color col;
-                if (shutdownAt > DateTime.Now) { txt = "Mati dlm " + Core.FormatHms(shutdownAt - DateTime.Now); col = pal.Lcd; }
-                else { txt = string.Format("{0} tugas  ·  {1} file", state.Tasks.Count(t => !t.Done), state.Files.Count); col = pal.Text; }
-                TextRenderer.DrawText(g, txt, fUi, plate, col, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                string timerText, taskText, fileText;
+                GetCompactParts(state, shutdownAt, DateTime.Now, out timerText, out taskText, out fileText);
+                const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+
+                if (timerText == "" && taskText == "" && fileText == "")
+                {
+                    TextRenderer.DrawText(g, "Pegboard ▾", fUi, new Rectangle(46, 0, Width - 56, Height), pal.Text, flags);
+                    return;
+                }
+
+                int x = 46;
+                if (timerText != "")
+                {
+                    int tw = MeasureUi(timerText, fUi);
+                    Color tCol = (shutdownAt - DateTime.Now).TotalSeconds <= 60 ? pal.Red : (pal.Board.GetBrightness() < 0.45f ? pal.Lcd : pal.Accent);
+                    TextRenderer.DrawText(g, timerText, fUi, new Rectangle(x, 0, tw + 4, Height), tCol, flags);
+                    x += tw + 10;
+                }
+
+                int avail = Math.Max(0, Width - 12 - x);
+                if (avail <= 0) return;
+                if (taskText != "" && fileText != "")
+                {
+                    string fs = " · " + fileText;
+                    int fw = MeasureUi(fs, fUi);
+                    int taskAvail = Math.Max(20, avail - fw);
+                    TextRenderer.DrawText(g, taskText, fUi, new Rectangle(x, 0, taskAvail, Height), pal.Text, flags | TextFormatFlags.EndEllipsis);
+                    int drawnTaskW = Math.Min(MeasureUi(taskText, fUi), taskAvail);
+                    TextRenderer.DrawText(g, fs, fUi, new Rectangle(x + drawnTaskW, 0, fw + 4, Height), pal.Text, flags);
+                }
+                else if (taskText != "")
+                {
+                    TextRenderer.DrawText(g, taskText, fUi, new Rectangle(x, 0, avail, Height), pal.Text, flags | TextFormatFlags.EndEllipsis);
+                }
+                else if (fileText != "")
+                {
+                    TextRenderer.DrawText(g, fileText, fUi, new Rectangle(x, 0, avail, Height), pal.Text, flags);
+                }
             }
             else
             {
@@ -1234,7 +1313,7 @@ namespace PegboardNotch
                     if (new Rectangle(-6, -2, Width + 12, Height + 8).Contains(pt)) idleTicks = 0;
                     else if (++idleTicks >= 3) { SetSlimLine(); return; }
                 }
-                if (!slimLine) Invalidate();
+                if (!slimLine) { SyncCompactSize(); Invalidate(); }
             }
             else
             {
@@ -1336,6 +1415,7 @@ namespace PegboardNotch
             SaveNow();
             UpdateOff();
             OffStatus(string.Format(msgFormat, shutdownAt.ToString("HH:mm"), (int)Math.Ceiling(seconds / 60.0)), false);
+            SyncCompactSize();
             Invalidate();
         }
 
@@ -1365,6 +1445,7 @@ namespace PegboardNotch
                 SaveNow();
                 UpdateOff();
                 OffStatus(ok ? "Timer dibatalkan. Laptop tetap nyala." : "Belum ada timer yang aktif.", false);
+                SyncCompactSize();
                 Invalidate();
             }
             catch (Exception ex) { OffStatus(ex.Message, true); }
@@ -1400,7 +1481,7 @@ namespace PegboardNotch
         {
             int done = state.Tasks.Count(t => t.Done);
             lblTaskCount.Text = string.Format("{0} belum  ·  {1} selesai", state.Tasks.Count - done, done);
-            if (!expanded) Invalidate();
+            if (!expanded) { SyncCompactSize(); Invalidate(); }
         }
 
         void AddTask()
@@ -1429,7 +1510,7 @@ namespace PegboardNotch
                 lstFiles.Items.Add(name);
             }
             lstFiles.EndUpdate();
-            if (!expanded) Invalidate();
+            if (!expanded) { SyncCompactSize(); Invalidate(); }
         }
 
         string SelectedFile()
@@ -1876,6 +1957,9 @@ namespace PegboardNotch
                 string view = shotArgs[1];
                 if (view == "matikan-aktif") { shutdownAt = DateTime.Now.AddMinutes(29).AddSeconds(41); view = "matikan"; }
                 if (view == "catatan-kosong") { txtNote.Text = ""; view = "catatan"; }
+                if (view == "compact-idle") { state.Tasks.Clear(); state.Files.Clear(); shutdownAt = DateTime.MinValue; view = "compact"; }
+                if (view == "compact-timer") { shutdownAt = DateTime.Now.AddMinutes(44).AddSeconds(59); view = "compact"; }
+                if (view == "compact-timer-only") { state.Tasks.Clear(); state.Files.Clear(); shutdownAt = DateTime.Now.AddMinutes(44).AddSeconds(59); view = "compact"; }
                 int idx = Array.IndexOf(new[] { "matikan", "tugas", "catatan", "file", "ss" }, view);
                 if (idx >= 0) Expand(idx);
                 else if (view == "line") SetSlimLine();
@@ -1971,6 +2055,18 @@ namespace PegboardNotch
                 check(Core.SanitizeFileName("test:file*?") == "testfile", "sanitasi nama file");
                 check(!string.IsNullOrEmpty(Core.DefaultSsWatchDir()), "default folder SS");
                 check(NotchForm.IsShellOverlay("MultitaskingViewFrame", IntPtr.Zero) && !NotchForm.IsShellOverlay("Chrome_WidgetWin_1", IntPtr.Zero), "deteksi overlay shell");
+                string cTimer, cTask, cFile;
+                var cs = new NotchState();
+                NotchForm.GetCompactParts(cs, DateTime.MinValue, now, out cTimer, out cTask, out cFile);
+                check(cTimer == "" && cTask == "" && cFile == "", "compact idle kosong");
+                cs.Tasks.Add(new TaskItem { Text = "Selesai", Done = true });
+                NotchForm.GetCompactParts(cs, DateTime.MinValue, now, out cTimer, out cTask, out cFile);
+                check(cTimer == "" && cTask == "" && cFile == "", "compact sembunyikan nol");
+                cs.Tasks.Add(new TaskItem { Text = "Belajar besok" });
+                cs.Files.Add(@"C:\x\a.txt");
+                cs.Files.Add(@"C:\x\b.txt");
+                NotchForm.GetCompactParts(cs, now.AddMinutes(44).AddSeconds(59), now, out cTimer, out cTask, out cFile);
+                check(cTimer == "⏳ 44:59" && cTask == "• Belajar besok" && cFile == "2 file", "compact timer tugas file");
                 using (var iw = NotchForm.LoadShellIcon("doc.docx", false))
                 using (var ip = NotchForm.LoadShellIcon("file.pdf", false))
                 using (var id = NotchForm.LoadShellIcon("folder", true))
